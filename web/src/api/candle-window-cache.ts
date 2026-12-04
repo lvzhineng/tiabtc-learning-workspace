@@ -10,11 +10,17 @@ export const TRUNCATED_WINDOW_HINT =
 
 const MAX_SHARDS = 48;
 const MAX_CANDLES_PER_SHARD = 4000;
+const SHORT_LIVED_POSITION_VENUES = new Set([
+  'gate-cfd',
+  'gate-cfd:exness-reference',
+]);
+const SHORT_LIVED_POSITION_SHARD_TTL_MS = 30_000;
 
 type Shard = {
   key: string;
   candles: Candlestick[];
   venue: string | null;
+  writtenAtMs: number;
 };
 
 const shardCache = new Map<number, Shard>();
@@ -110,6 +116,18 @@ function evictOldestShards(): void {
   }
 }
 
+function purgeExpiredShards(nowMs: number): void {
+  for (const [id, shard] of shardCache) {
+    if (
+      shard.key.startsWith('position:') &&
+      SHORT_LIVED_POSITION_VENUES.has((shard.venue || '').toLowerCase()) &&
+      nowMs - shard.writtenAtMs >= SHORT_LIVED_POSITION_SHARD_TTL_MS
+    ) {
+      shardCache.delete(id);
+    }
+  }
+}
+
 function insertShard(shard: Shard): void {
   const id = nextShardId;
   nextShardId += 1;
@@ -168,15 +186,19 @@ export function rememberCandleWindow(
   venue?: string | null
 ): void {
   if (!incoming.length) return;
+  const nowMs = Date.now();
+  purgeExpiredShards(nowMs);
   const key = seriesKey(source, symbol, interval, venue);
   const overlapIds = overlappingShardIds(key, incoming);
   let combined = incoming.slice();
   let combinedVenue = venue ?? null;
+  let writtenAtMs = nowMs;
   for (const id of overlapIds) {
     const shard = shardCache.get(id);
     if (!shard) continue;
     combined = mergeCandles(shard.candles, combined);
     combinedVenue = venue ?? shard.venue ?? combinedVenue;
+    writtenAtMs = Math.min(writtenAtMs, shard.writtenAtMs);
   }
   for (const id of overlapIds) {
     shardCache.delete(id);
@@ -186,6 +208,7 @@ export function rememberCandleWindow(
       key,
       candles: part,
       venue: combinedVenue,
+      writtenAtMs,
     });
   }
   evictOldestShards();
@@ -200,6 +223,7 @@ export function sliceCachedCandleWindow(
   padBars = 200,
   venue?: string | null
 ): { candles: Candlestick[]; venue: string | null } | null {
+  purgeExpiredShards(Date.now());
   const key = seriesKey(source, symbol, interval, venue);
   const intervalMs = TIMEFRAME_SECONDS_MAP[interval] * 1000;
   const start = fromMs - intervalMs * padBars;

@@ -22,6 +22,7 @@ export interface PositionFill {
 export interface ReviewPosition {
   venue: string;
   currency?: string | null;
+  exnessAccountScope?: string;
   positionId: string;
   unifiedSymbol: string;
   chartSymbol: string;
@@ -44,6 +45,7 @@ export interface ReviewPosition {
   note: string;
   tagIds: number[];
   fills?: PositionFill[];
+  calibrationSamples?: { timeMs: number; price: number }[];
 }
 
 export type ReviewVenue = 'bitget' | 'gate' | 'gate-cfd';

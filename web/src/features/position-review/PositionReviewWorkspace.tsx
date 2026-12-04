@@ -52,6 +52,12 @@ import type {
 } from './position-review-types';
 import { positionKey, positionPnl, positionStatisticsCurrency, positionCurrencyLabel, venueLabel, isExnessUsdPosition, EXNESS_USD_STATISTICS_HINT } from './position-review-types';
 import { summarizePositions } from './position-stats';
+import {
+  EXNESS_GROUP_WINDOW_SECONDS,
+  groupReviewPositions,
+  summarizeReviewRow,
+  type PositionReviewRow,
+} from './position-review-groups';
 import { PositionReviewChart } from './PositionReviewChart';
 import { PositionReviewPanel } from './PositionReviewPanel';
 import { ExnessMarketConnectionPanel } from './ExnessMarketConnectionPanel';
@@ -80,6 +86,9 @@ import '@/styles/position-review.css';
 
 const PAGE_SIZE = 80;
 const SYNC_STALE_MS = 24 * 60 * 60 * 1000;
+const GROUP_ENTRY_TIME_FORMAT = new Intl.DateTimeFormat('zh-CN', {
+  timeZone: 'Asia/Shanghai', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
+});
 
 interface PositionReviewWorkspaceProps {
   themeMode?: 'dark' | 'light';
@@ -100,7 +109,7 @@ function matchesSelectedId(
 }
 
 interface PositionReviewListItemProps {
-  item: ReviewPosition;
+  row: PositionReviewRow;
   isActive: boolean;
   showOpenHeader: boolean;
   showClosedHeader: boolean;
@@ -109,16 +118,16 @@ interface PositionReviewListItemProps {
 }
 
 const PositionReviewListItem = memo(function PositionReviewListItem({
-  item,
+  row,
   isActive,
   showOpenHeader,
   showClosedHeader,
   tags,
   onSelect,
 }: PositionReviewListItemProps) {
-  const pnl = positionPnl(item);
+  const item = row.members[0];
+  const pnl = row.pnl;
   const roi = calculatePositionRoi(item);
-  const key = positionKey(item);
 
   return (
     <div>
@@ -126,9 +135,9 @@ const PositionReviewListItem = memo(function PositionReviewListItem({
       {showClosedHeader && <div className="review-list-section">已平仓</div>}
       <button
         type="button"
-        data-review-id={key}
+        data-review-id={row.key}
         className={`bitlang-trade-row posrev-trade-row ${isActive ? 'active' : ''}`}
-        onClick={() => onSelect(key)}
+        onClick={() => onSelect(row.key)}
       >
         <div className="posrev-row-top">
           <div className="posrev-row-sym">
@@ -142,23 +151,30 @@ const PositionReviewListItem = memo(function PositionReviewListItem({
               {item.side === 'long' ? '多' : '空'}
               {item.leverage ? ` ${Math.round(item.leverage)}x` : ''}
             </span>
-            {item.status === 'open' && (
-              <span className="posrev-open-badge">持仓中</span>
+            {row.members.length > 1 && (
+              <span className="posrev-group-count" title={`同账户、同品种、同方向，首笔开仓后 ${EXNESS_GROUP_WINDOW_SECONDS} 秒内合并`}>
+                {row.members.length} 笔合并
+              </span>
+            )}
+            {row.openCount > 0 && (
+              <span className="posrev-open-badge">
+                {row.members.length > 1 ? `${row.openCount} 笔持仓中` : '持仓中'}
+              </span>
             )}
           </div>
           <span className="posrev-row-time">
-            {formatShanghaiTime(item.entryTimeMs)}
+            {formatShanghaiTime(row.entryTimeMs)}
           </span>
         </div>
 
         <div className="posrev-row-bottom">
           <div className="posrev-row-meta">
             <span className="posrev-duration" title="持仓时长">
-              ⏱ {formatHoldingDuration(item.entryTimeMs, item.exitTimeMs)}
+              ⏱ {formatHoldingDuration(row.entryTimeMs, row.exitTimeMs)}
             </span>
-            {item.tagIds.length > 0 && (
+            {row.tagIds.length > 0 && (
               <div className="posrev-tag-pills">
-                {item.tagIds.slice(0, 2).map((tagId) => {
+                {row.tagIds.slice(0, 2).map((tagId) => {
                   const tag = tags.find((entry) => entry.id === tagId);
                   if (!tag) return null;
                   return (
@@ -171,9 +187,9 @@ const PositionReviewListItem = memo(function PositionReviewListItem({
                     </span>
                   );
                 })}
-                {item.tagIds.length > 2 && (
+                {row.tagIds.length > 2 && (
                   <span className="posrev-tag-pill-more">
-                    +{item.tagIds.length - 2}
+                    +{row.tagIds.length - 2}
                   </span>
                 )}
               </div>
@@ -456,26 +472,25 @@ export function PositionReviewWorkspace({
     [symbolFilterCandidates, symbols]
   );
 
-  const filtered = useMemo(() => {
-    const next = symbolFilterCandidates.filter((item) =>
+  const filtered = useMemo(() => symbolFilterCandidates.filter((item) =>
       symbolFilter === 'all' || item.chartSymbol === symbolFilter
-    );
+    ), [symbolFilterCandidates, symbolFilter]);
+
+  const positionGroups = useMemo(() => groupReviewPositions(positions), [positions]);
+  const rows = useMemo(() => {
+    const matches = new Set(filtered);
+    const next = positionGroups
+      .map((members) => members.filter((item) => matches.has(item)))
+      .filter((members) => members.length > 0)
+      .map(summarizeReviewRow);
     next.sort((left, right) => {
-      const leftValue =
-        sortField === 'netPnl' ? positionPnl(left) : left.entryTimeMs;
-      const rightValue =
-        sortField === 'netPnl' ? positionPnl(right) : right.entryTimeMs;
+      if (Boolean(left.openCount) !== Boolean(right.openCount)) return left.openCount ? -1 : 1;
+      const leftValue = sortField === 'netPnl' ? left.pnl : left.entryTimeMs;
+      const rightValue = sortField === 'netPnl' ? right.pnl : right.entryTimeMs;
       return descending ? rightValue - leftValue : leftValue - rightValue;
     });
-    const open = next.filter((item) => item.status === 'open');
-    const closed = next.filter((item) => item.status !== 'open');
-    return [...open, ...closed];
-  }, [
-    descending,
-    symbolFilterCandidates,
-    sortField,
-    symbolFilter,
-  ]);
+    return next;
+  }, [descending, filtered, positionGroups, sortField]);
 
   useEffect(() => {
     if (previousFilterSignatureRef.current === filterSignature) return;
@@ -483,17 +498,16 @@ export function PositionReviewWorkspace({
     setPage(0);
   }, [filterSignature]);
 
-  const pageCount = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
+  const pageCount = Math.max(1, Math.ceil(rows.length / PAGE_SIZE));
   const safePage = Math.min(page, pageCount - 1);
-  const pageTrades = filtered.slice(
+  const pageRows = rows.slice(
     safePage * PAGE_SIZE,
     safePage * PAGE_SIZE + PAGE_SIZE
   );
-  const selected =
-    pageTrades.find((item) => matchesSelectedId(item, selectedId)) ||
-    pageTrades[0] ||
-    null;
-  const selectedPnl = selected ? positionPnl(selected) : 0;
+  const selectedRow = pageRows.find((row) => row.members.some((item) => matchesSelectedId(item, selectedId)))
+    ?? pageRows[0];
+  const selected = selectedRow?.members.find((item) => matchesSelectedId(item, selectedId))
+    ?? selectedRow?.members[0];
 
   useEffect(() => {
     if (loading || !selectedId || selectedId.includes('::')) return;
@@ -510,6 +524,7 @@ export function PositionReviewWorkspace({
     writeLocalUiState(POSITION_REVIEW_UI_STORAGE_KEY, {
       search,
       dateRange,
+      dateRangeVersion: 2,
       symbolFilter,
       venueFilter,
       side,
@@ -571,20 +586,20 @@ export function PositionReviewWorkspace({
   useEffect(() => {
     const revealId = pendingRevealIdRef.current;
     if (!revealId) return;
-    const index = filtered.findIndex((item) => matchesSelectedId(item, revealId));
+    const index = rows.findIndex((row) => row.members.some((item) => matchesSelectedId(item, revealId)));
     if (index < 0) return;
     setPage(Math.floor(index / PAGE_SIZE));
     setSelectedId(revealId);
     pendingRevealIdRef.current = null;
-  }, [filtered]);
+  }, [rows]);
 
-  const filteredRef = useRef(filtered);
-  filteredRef.current = filtered;
+  const rowsRef = useRef(rows);
+  rowsRef.current = rows;
 
   const openPositionOnChart = useCallback((positionId: string) => {
     pendingRevealIdRef.current = positionId;
-    const visibleIndex = filteredRef.current.findIndex((item) =>
-      matchesSelectedId(item, positionId)
+    const visibleIndex = rowsRef.current.findIndex((row) =>
+      row.members.some((item) => matchesSelectedId(item, positionId))
     );
     if (visibleIndex >= 0) {
       setPage(Math.floor(visibleIndex / PAGE_SIZE));
@@ -624,21 +639,21 @@ export function PositionReviewWorkspace({
   }, []);
 
   const effectiveTimeframe =
-    autoTimeframe && selected
+    autoTimeframe && selectedRow
       ? suggestReviewTimeframe(
-          (selected.exitTimeMs ?? Date.now()) - selected.entryTimeMs
+          (selectedRow.exitTimeMs ?? Date.now()) - selectedRow.entryTimeMs
         )
       : timeframe;
 
   const filteredIds = useMemo(
-    () => filtered.map((item) => positionKey(item)),
-    [filtered]
+    () => rows.map((row) => row.key),
+    [rows]
   );
 
   useReviewListKeyboard({
     enabled: viewMode === 'chart',
     itemIds: filteredIds,
-    selectedId: selected ? positionKey(selected) : null,
+    selectedId: selectedRow?.key,
     pageSize: PAGE_SIZE,
     onSelect: selectPosition,
     onTimeframe: applyManualTimeframe,
@@ -647,9 +662,9 @@ export function PositionReviewWorkspace({
   useEffect(() => {
     scrollReviewRowIntoView(
       listRef.current,
-      selected ? positionKey(selected) : null
+      selectedRow?.key
     );
-  }, [page, selected]);
+  }, [page, selectedRow?.key]);
 
   const stats = useMemo(() => summarizePositions(filtered), [filtered]);
   const pnlByCurrency = useMemo(() => [...new Set(filtered.map(positionStatisticsCurrency))].map((currency) => ({
@@ -909,18 +924,15 @@ export function PositionReviewWorkspace({
         </div>
 
         <div className="bitlang-trade-list" ref={listRef}>
-          {pageTrades.map((item, index) => {
-            const prev = pageTrades[index - 1];
-            const showOpenHeader = item.status === 'open' && index === 0;
-            const showClosedHeader =
-              item.status !== 'open' && (!prev || prev.status === 'open');
-            const key = positionKey(item);
-            const isActive = Boolean(selected && key === positionKey(selected));
+          {pageRows.map((row, index) => {
+            const prev = pageRows[index - 1];
+            const showOpenHeader = row.openCount > 0 && index === 0;
+            const showClosedHeader = !row.openCount && (!prev || prev.openCount > 0);
             return (
               <PositionReviewListItem
-                key={key}
-                item={item}
-                isActive={isActive}
+                key={row.key}
+                row={row}
+                isActive={row.key === selectedRow?.key}
                 showOpenHeader={showOpenHeader}
                 showClosedHeader={showClosedHeader}
                 tags={tags}
@@ -1011,7 +1023,7 @@ export function PositionReviewWorkspace({
         </section>
       ) : (
       <section className="bitlang-chart-workspace posrev-chart-workspace">
-        {selected ? (
+        {selected && selectedRow ? (
           <>
             <header className="bitlang-chart-header">
               <div>
@@ -1024,15 +1036,20 @@ export function PositionReviewWorkspace({
                     {selected.side === 'long' ? '多' : '空'}
                     {selected.leverage ? ` ${Math.round(selected.leverage)}x` : ''}
                   </span>
+                  {selectedRow.members.length > 1 && (
+                    <span className="posrev-group-count">
+                      {selectedRow.members.length} 笔合并{selectedRow.openCount > 0 && ` · ${selectedRow.openCount} 笔持仓中`}
+                    </span>
+                  )}
                   <strong
                     title={selected.venue === 'exness' && !selected.currency ? '历史文件金额，币种待 Exness API 核对' : undefined}
                     className={`posrev-header-pnl ${
-                      selectedPnl >= 0 ? 'profit' : 'loss'
+                      selectedRow.pnl >= 0 ? 'profit' : 'loss'
                     }`}
                   >
                     {selected.venue === 'gate-cfd' && selected.netPnl == null
                       ? '—'
-                      : `${selectedPnl >= 0 ? '+' : ''}${formatNumber(selectedPnl)}`} {positionCurrencyLabel(selected)}
+                      : `${selectedRow.pnl >= 0 ? '+' : ''}${formatNumber(selectedRow.pnl)}`} {positionCurrencyLabel(selected)}
                   </strong>
                   <button
                     type="button"
@@ -1045,11 +1062,11 @@ export function PositionReviewWorkspace({
                   </button>
                 </div>
                 <p>
-                  {formatShanghaiTime(selected.entryTimeMs)}
-                  {selected.exitTimeMs
-                    ? ` 到 ${formatShanghaiTime(selected.exitTimeMs)}`
+                  {formatShanghaiTime(selectedRow.entryTimeMs)}
+                  {selectedRow.exitTimeMs
+                    ? ` 到 ${formatShanghaiTime(selectedRow.exitTimeMs)}`
                     : ' 持仓中'}
-                  {` · 持仓时长 ${formatHoldingDuration(selected.entryTimeMs, selected.exitTimeMs)}`}
+                  {` · 持仓时长 ${formatHoldingDuration(selectedRow.entryTimeMs, selectedRow.exitTimeMs)}`}
                 </p>
               </div>
               <div className="posrev-chart-header-actions">
@@ -1095,6 +1112,7 @@ export function PositionReviewWorkspace({
               exnessMarketKey={selected.venue === 'exness' ? exnessMarket.marketKey : undefined}
               tagNames={selected.tagIds.map((id) => tags.find((tag) => tag.id === id)?.name || '').filter(Boolean)}
               position={selected}
+              row={selectedRow}
               positions={positions}
               timeframe={effectiveTimeframe}
               themeMode={themeMode}
@@ -1121,6 +1139,18 @@ export function PositionReviewWorkspace({
                   </button>
                 </header>
                 <div className="posrev-detail-drawer-body">
+                  {selectedRow.members.length > 1 && (
+                    <label className="posrev-group-member">
+                      当前仓位（备注、标签和画线）
+                      <select className="ui-select" value={positionKey(selected)} onChange={(event) => setSelectedId(event.target.value)}>
+                        {selectedRow.members.map((item, index) => (
+                          <option key={positionKey(item)} value={positionKey(item)}>
+                            第 {index + 1} 笔 · {GROUP_ENTRY_TIME_FORMAT.format(item.entryTimeMs)} · {item.status === 'open' ? '持仓中' : '已平仓'}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  )}
                   <PositionReviewPanel
                     key={positionKey(selected)}
                     position={selected}

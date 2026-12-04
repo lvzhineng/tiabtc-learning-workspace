@@ -16,6 +16,7 @@ import {
 
 interface FreeReplayPanelProps {
   replayState: ReplayState;
+  visibleCandleTimeMs?: number;
   activeSymbol: string;
   activeTimeframe: ReviewTimeframe;
   onStartReplay: (symbol: string, startTimeMs: number) => void;
@@ -31,6 +32,7 @@ const SPEEDS = [1, 2, 5, 10];
 
 export function FreeReplayPanel({
   replayState,
+  visibleCandleTimeMs,
   activeSymbol,
   activeTimeframe,
   onStartReplay,
@@ -279,7 +281,8 @@ export function FreeReplayPanel({
       {/* Progress Date Display */}
       <div style={{ fontSize: '12px', fontFamily: 'var(--font-mono)', color: 'var(--text-primary)' }}>
         {activeReplay.daySession && <span title="纽约交易日；下方揭示时间为北京时间">{activeReplay.daySession.date} · 纽约09:30–16:00 · </span>}
-        揭示至: {formatChartTime(activeReplay.cursorTimeMs, activeTimeframe)}
+        {visibleCandleTimeMs === undefined ? '揭示至: ' : '当前 K 线: '}
+        {formatChartTime(visibleCandleTimeMs ?? activeReplay.cursorTimeMs, activeTimeframe)}
       </div>
 
       <div style={{ width: '1px', height: '14px', background: 'var(--border-color)' }} />

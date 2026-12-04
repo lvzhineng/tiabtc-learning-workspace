@@ -102,7 +102,7 @@ def _aggregate_fill_operations(items):
     )
 
 
-def assign_fills_to_positions(positions, fills):
+def assign_fills_to_positions(positions, fills, *, calibration_samples=None):
     now_ms = int(time.time() * 1000)
     grouped = {
         (position.get("venue"), position["positionId"]): [] for position in positions
@@ -157,6 +157,11 @@ def assign_fills_to_positions(positions, fills):
             grouped.get(pos_key, []),
             key=lambda item: (item.get("timeMs") or 0, item.get("execId") or ""),
         )
+        if calibration_samples is not None and position.get("venue") in {"bitget", "gate"}:
+            calibration_samples[pos_key] = [
+                {"timeMs": item["timeMs"], "price": item["price"]} for item in items
+                if item.get("timeMs") and item.get("price") is not None and item["price"] > 0
+            ]
         items = _aggregate_fill_operations(items)
         close_items = [item for item in items if item.get("role") == "close"]
         last_close_id = None

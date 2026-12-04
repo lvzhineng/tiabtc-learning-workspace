@@ -55,6 +55,7 @@ Python 后端是纯 API 服务。禁止恢复项目目录静态文件服务；�
 - **GC 黄金期货已退役**：不恢复入口、样本自动下载或运行时 GC 分支；旧 `gc_candles` 与 GC 画线保留，不迁移成 CFD。
 - **全球市场（CFD）** 独立顶部入口读取 Gate 公共 `/tradfi/symbols/{symbol}/klines`，不走 Gate 永续或私有账户接口；只写 `cfd_candles` / `cfd_cache_ranges`，休市空区间记为已查询范围，不作为加密连续行情缺口修复。每页最多500根，单次响应最多3000根；5m 优先原生，只有明确不支持时才由1m聚合。品种目录走公共 `/tradfi/symbols` 与 `/tradfi/symbols/categories`，共用行情请求锁/限频，缓存一小时、手动刷新间隔至少60秒；`.run/cfd-symbols.json` 保存最近目录及历史已知品种，不引入数据库迁移。不得按休市状态删除品种，不推断或截断杠杆后缀；单字母股票代码有效。目录扩展必须同步兼容画线、书签、偏好及复盘档案校验。
 - **OI/CVD 已退役**：不要恢复行情复盘 OI/CVD 开关、副图、`GET /api/chart/flow` 或启动预热。旧 `market_oi_*` / `market_cvd_*` 表若已存在则保留历史数据；新库不再创建，也不再自动更新。
+- CFD 缓存范围带 `cache_version`：旧范围默认为0，保留原始行情，按请求窗口重新核验后才记为1；不全库重下。未收盘及收盘缓冲区仅内存复用30秒，不记为永久范围，收盘后重读；日/周缓存额外容纳夏令时的一小时时长差异，不平移时间戳。前端 Gate CFD 仓位（含 Exness 指数参考）分片同样30秒过期。回退到旧版代码前须停止后端、备份范围元数据并移除新增 `cache_version` 列（旧代码按5列插入）；K线、画线和仓位无需删除。
 - 上述三个入口的 K 线共用 `market_candles` 和 `market_cache_ranges`。
 - **仓位复盘** K 线规则：
   - Exness 文件导入仓位优先走独立 Exness 原生行情，见下文；BTCUSD 不走 Bybit；
@@ -101,6 +102,7 @@ Python 后端是纯 API 服务。禁止恢复项目目录静态文件服务；�
 - **Bit浪浪实盘分析**画图通过 `/api/bitlang-review/drawings` 按交割单 `trade_id` 持久化，写入 `bitlang_trade_drawings`；list **不按周期过滤**，切换周期仍加载该笔全部画线；切换交易后加载对应交易的画线。后端不要求交割单行存在于 SQLite。
 - 三套画图表禁止混写。前端封装分别走 `drawing-api.ts` / `position-review-api.ts` / `bitlang-review-api.ts`。
 - CFD 画图独立走 `/api/cfd/drawings` 与 `cfd-drawing-api.ts`，写入 `cfd_drawings`；按品种隔离，list 不按周期过滤，支持撤销/重做；禁止写入前三套表。
+- 全球市场策略审批深链使用 `?tab=cfd&symbol=…&t=…` 启动自由复盘，审批价位临时显示为水平线；仅在手动「保存本次复盘」时随独立档案保存。
 - 视频发布时间标记和交易/仓位开平仓标记属于 System Marker，禁止写入任何 drawings 表。
 - 不要把 Bit浪浪交割单、仓位复盘同步仓位与模拟交易混为一类。
 
@@ -134,7 +136,7 @@ Python 后端是纯 API 服务。禁止恢复项目目录静态文件服务；�
 - **Gate CFD / TradFi** 为独立仓位来源 `venue=gate-cfd`，复用仓位复盘入口与既有仓位表，不新增顶部入口。私有账户适配在 `gate_cfd_position_provider.py`，仅调用签名 GET `/tradfi/positions`、`/tradfi/positions/history`、`/tradfi/users/assets`；当前 CCXT 不支持 TradFi，使用 Gate APIv4 HMAC-SHA512 鉴权，无账户写接口。
 - CFD 密钥单独 Fernet 加密保存为 `gate-cfd_api_key_enc` / `gate-cfd_api_secret_enc`，不隐式启用已配置的 Gate 永续密钥；GET 只返回 `venues['gate-cfd']`。历史查询最多一个月，已同步记录持续保留；手动同步与现有 409 锁共用。
 - CFD 仓位 K 线只走 Gate 公共 TradFi，复用 `cfd_candles` / `cfd_cache_ranges`，允许已同步仓位的其它 CFD 品种；全球市场使用公共动态品种目录并保留历史已知品种。休市不补造 K 线、不修复连续缺口、无成交量、不回退 Bybit；3000 根响应与 12000 根图表上限继续生效。
-- CFD 数量为手，盈亏及账户权益为 USD；列表与看板不得与 USDT 汇总相加。看板默认全部平台、全部历史，交易统一展示，金额按实际币种统计，金额图表可选币种，不能按平台默认隐藏交易。未知历史杠杆 / 保证金不推算，CFD 不套用永续 ROI 公式。不从开平仓摘要合成分批成交。
+- CFD 数量为手，盈亏及账户权益为 USD；列表与看板不得与 USDT 汇总相加。仓位列表和账户看板默认近 7 天，看板默认全部平台，交易统一展示，金额按实际币种统计，金额图表可选币种，不能按平台默认隐藏交易。未知历史杠杆 / 保证金不推算，CFD 不套用永续 ROI 公式。不从开平仓摘要合成分批成交。
 - CFD 仓位沿用稳定 MT5 `position_id`，禁止按近似开仓时间迁移其他 CFD 仓位的备注。备注 / 标签 / 画图均按 `(gate-cfd, position_id)` 保存；画图写 `position_drawings`，禁止写全球市场 `cfd_drawings`。无需建表或迁移历史数据；回滚停用代码即可，新记录保留。
 
 - 仓位复盘顶部入口由 `AppShell.tsx` 的 `positions` tab 管理；默认入口仍是顺序学习。

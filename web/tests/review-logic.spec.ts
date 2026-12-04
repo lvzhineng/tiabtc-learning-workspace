@@ -4,14 +4,74 @@ import { filterVisibleCandles, getPrevCursorTimeMs, getNextCursorTimeMs } from '
 import { reviewCardHtml } from '../src/chart/review-card';
 import { compareReviewPeriods } from '../src/features/position-dashboard/period-comparison';
 import { recordPerformance, performanceSamples } from '../src/ui/performance-records';
+import { rememberCandleWindow, sliceCachedCandleWindow } from '../src/api/candle-window-cache';
 import type { Candlestick } from '../src/domain/candle';
 import type { ReviewPosition } from '../src/features/position-review/position-review-types';
+import { cfdSetupDrawings, parseCfdSetupLink, readCfdSetupSearch } from '../src/features/review-workspace/cfd-setup-link';
+import { serializeDrawing } from '../src/features/drawings/drawing-engine';
 
 const base = Date.UTC(2024, 0, 1);
+
+test('CFD approval links decode Shanghai entry time and use millisecond drawing points', () => {
+  const query = new URLSearchParams('tab=cfd&symbol=eurjpy&t=2026-11-23T06:25:00%2B08:00&side=空&entry=173.84&sl=174.114&tp=173.735&id=01');
+  const now = Date.UTC(2026, 10, 30);
+  const { setup, warning } = parseCfdSetupLink(query, now);
+  expect(warning).toBeNull();
+  expect(setup).toMatchObject({ symbol: 'EURJPY', timeframe: '5', entryTimeMs: 1795386300000, side: 'short', id: '01' });
+  expect(cfdSetupDrawings(setup!).map(serializeDrawing)).toEqual([
+    expect.objectContaining({ toolType: 'HorizontalLine', points: [{ timestamp: 1795386300000, price: 173.84 }],
+      options: expect.objectContaining({ text: '入场', color: '#2563eb', locked: true }) }),
+    expect.objectContaining({ options: expect.objectContaining({ text: '止损', color: '#ef4444' }) }),
+    expect.objectContaining({ options: expect.objectContaining({ text: '止盈 2R', color: '#16a34a' }) }),
+  ]);
+  query.set('videoId', 'video');
+  expect(new URLSearchParams(readCfdSetupSearch(query)).has('videoId')).toBe(false);
+  query.set('t', '1795386300000');
+  expect(parseCfdSetupLink(query, now).setup).toEqual(setup);
+});
+
+test('CFD approval links reject invalid required fields and skip invalid optional levels', () => {
+  const now = Date.UTC(2026, 10, 30);
+  const input = (data: Record<string, string>) => new URLSearchParams({ tab: 'cfd', symbol: 'A', t: '1795386300000', ...data });
+  for (const t of ['', '2026-11-23T06:25:00', '2026-02-30T06:25:00Z', '1795386300', '2099-01-01T00:00Z']) {
+    expect(parseCfdSetupLink(input({ t }), now)).toMatchObject({ setup: null, warning: expect.stringContaining('入场时间无效') });
+  }
+  expect(parseCfdSetupLink(input({ symbol: 'A/B' }), now).warning).toContain('品种');
+  expect(parseCfdSetupLink(input({ interval: '5m' }), now).warning).toContain('周期');
+  const { setup, warning } = parseCfdSetupLink(input({ entry: 'Infinity', sl: '-1', tp: '', swing: '1.8e2', side: '多' }), now);
+  expect(setup).toMatchObject({ symbol: 'A', prices: { swing: 180 }, side: 'long' });
+  expect(warning).toContain('入场、止损');
+  expect(cfdSetupDrawings(setup!).map((drawing) => drawing.text)).toEqual(['波段目标']);
+  for (const params of [new URLSearchParams('tab=cfd'), input({ tab: 'review' })]) {
+    expect(parseCfdSetupLink(params, now)).toEqual({ setup: null, warning: null });
+  }
+});
+
 const bars = (from: number, count: number): Candlestick[] => Array.from({ length: count }, (_, index) => ({
   symbol: 'BTCUSDT', interval: '1', timestampMs: base + (from + index) * 60_000,
   open: 100, high: 102, low: 99, close: 101, volume: 10,
 }));
+const dailyBar = (symbol: string, timestampMs: number, close: number): Candlestick => ({
+  symbol, interval: 'D', timestampMs, open: close, high: close + 1,
+  low: close - 1, close, volume: 0,
+});
+
+function withFakeNow(run: (setNow: (timestampMs: number) => void) => void): void {
+  const originalNow = Date.now;
+  let nowMs = base;
+  Date.now = () => nowMs;
+  try {
+    run((timestampMs) => { nowMs = timestampMs; });
+  } finally {
+    Date.now = originalNow;
+  }
+}
+
+function cachedPositionWindow(symbol: string, venue: string, candleTimeMs: number) {
+  return sliceCachedCandleWindow(
+    'position', symbol, 'D', candleTimeMs, candleTimeMs + 86_400_000, 0, venue
+  );
+}
 
 test('150,000 bars of extension remain bounded and preserve fractional viewport timestamps', () => {
   let current = bars(0, MAX_ACTIVE_CANDLES);
@@ -53,6 +113,59 @@ test('CFD next cursor follows actual candles across a weekend', () => {
   const friday = bars(0, 1)[0];
   const monday = { ...friday, timestampMs: friday.timestampMs + 3 * 86_400_000 };
   expect(getNextCursorTimeMs([friday, monday], friday.timestampMs + 60_000, '1')).toBe(monday.timestampMs + 60_000);
+});
+
+test('Gate CFD position daily shards expire after 30 seconds for both CFD venue scopes', () => {
+  withFakeNow((setNow) => {
+    const start = base + 12 * 60 * 60_000;
+    const candleTimeMs = base;
+    for (const [symbol, venue] of [
+      ['TTL-GATE-CFD', 'gate-cfd'],
+      ['TTL-EXNESS-REFERENCE', 'gate-cfd:exness-reference'],
+    ]) {
+      setNow(start);
+      rememberCandleWindow('position', symbol, 'D', [dailyBar(symbol, candleTimeMs, 10)], venue);
+      expect(cachedPositionWindow(symbol, venue, candleTimeMs)).not.toBeNull();
+      setNow(start + 29_999);
+      expect(cachedPositionWindow(symbol, venue, candleTimeMs)).not.toBeNull();
+      setNow(start + 30_000);
+      expect(cachedPositionWindow(symbol, venue, candleTimeMs)).toBeNull();
+    }
+  });
+});
+
+test('merging a fresh CFD candle does not extend an older shard lifetime', () => {
+  withFakeNow((setNow) => {
+    const start = base + 2 * 86_400_000;
+    const symbol = 'TTL-MERGE-CFD';
+    const candleTimeMs = base;
+    setNow(start);
+    rememberCandleWindow('position', symbol, 'D', [dailyBar(symbol, candleTimeMs, 10)], 'gate-cfd');
+
+    setNow(start + 25_000);
+    rememberCandleWindow('position', symbol, 'D', [dailyBar(symbol, candleTimeMs, 11)], 'gate-cfd');
+    expect(cachedPositionWindow(symbol, 'gate-cfd', candleTimeMs)?.candles[0].close).toBe(11);
+
+    setNow(start + 30_000);
+    expect(cachedPositionWindow(symbol, 'gate-cfd', candleTimeMs)).toBeNull();
+  });
+});
+
+test('short-lived CFD position expiry remains isolated from other candle venues', () => {
+  withFakeNow((setNow) => {
+    const start = base + 3 * 86_400_000;
+    const symbol = 'TTL-VENUE-ISOLATION';
+    const candleTimeMs = base;
+    setNow(start);
+    rememberCandleWindow('position', symbol, 'D', [dailyBar(symbol, candleTimeMs, 10)], 'gate-cfd');
+    rememberCandleWindow('position', symbol, 'D', [dailyBar(symbol, candleTimeMs, 20)], 'gate');
+    expect(cachedPositionWindow(symbol, 'gate-cfd', candleTimeMs)?.candles[0].close).toBe(10);
+    expect(cachedPositionWindow(symbol, 'gate', candleTimeMs)?.candles[0].close).toBe(20);
+
+    setNow(start + 30_000);
+    expect(cachedPositionWindow(symbol, 'gate-cfd', candleTimeMs)).toBeNull();
+    expect(cachedPositionWindow(symbol, 'gate', candleTimeMs)?.candles[0].close).toBe(20);
+  });
 });
 
 test('exported review card escapes notes, tags and source text and rejects remote images', () => {

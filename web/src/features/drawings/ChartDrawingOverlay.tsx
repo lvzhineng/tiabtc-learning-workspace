@@ -68,6 +68,7 @@ type Props = {
   series: ISeriesApi<'Candlestick'>;
   candles: Candlestick[];
   drawings: DrawingToolState[];
+  referenceDrawings?: DrawingToolState[];
   activeTool: ActiveToolType;
   selectedDrawingId: string | null;
   magnetEnabled: boolean;
@@ -154,6 +155,7 @@ export function ChartDrawingOverlay({
   series,
   candles,
   drawings,
+  referenceDrawings,
   activeTool,
   selectedDrawingId,
   magnetEnabled,
@@ -864,6 +866,18 @@ export function ChartDrawingOverlay({
             onPointerDown={handleDrawingPointerDown}
           />
         ))}
+        {referenceDrawings?.map((drawing) => (
+          <DrawingGeometry
+            key={drawing.id}
+            drawing={drawing}
+            selected={false}
+            interactive={false}
+            coordinateRevision={coordinateRevision}
+            toCoordinate={toCoordinate}
+            toPriceCoordinate={toPriceCoordinate}
+            onPointerDown={handleDrawingPointerDown}
+          />
+        ))}
 
         {draftPreview && (
           <DrawingGeometry
@@ -1033,8 +1047,14 @@ const DrawingGeometry = memo(function DrawingGeometry({
 }) {
   void coordinateRevision;
 
+  const type = drawing.toolType;
   const points = drawing.points
-    .map(toCoordinate)
+    .map((point) => {
+      const coordinate = toCoordinate(point);
+      if (coordinate || type !== 'HorizontalLine') return coordinate;
+      const y = toPriceCoordinate(point.price);
+      return y === null ? null : { x: 0, y };
+    })
     .filter((point): point is { x: number; y: number } => point !== null);
   if (points.length === 0) return null;
 
@@ -1042,7 +1062,6 @@ const DrawingGeometry = memo(function DrawingGeometry({
   const width = drawing.lineWidth || 2;
   const first = points[0];
   const second = points[1] || first;
-  const type = drawing.toolType;
   const isDashed = drawing.extra?.lineStyle === 'dashed';
   const stroke = selected ? '#facc15' : color;
   const common = {
@@ -1056,13 +1075,21 @@ const DrawingGeometry = memo(function DrawingGeometry({
   let geometry;
   if (type === 'HorizontalLine' || type === 'HorizontalRay') {
     geometry = (
-      <line
-        x1={type === 'HorizontalRay' ? first.x : 0}
-        y1={first.y}
-        x2="100%"
-        y2={first.y}
-        {...common}
-      />
+      <>
+        <line
+          x1={type === 'HorizontalRay' ? first.x : 0}
+          y1={first.y}
+          x2="100%"
+          y2={first.y}
+          {...common}
+        />
+        {type === 'HorizontalLine' && drawing.text && (
+          <text x="78%" y={first.y - 5} fill={color} fontSize={12} fontWeight={600}
+            stroke="var(--bg-dark-800)" strokeWidth={3} paintOrder="stroke" pointerEvents="none">
+            {drawing.text}
+          </text>
+        )}
+      </>
     );
   } else if (type === 'VerticalLine') {
     geometry = (

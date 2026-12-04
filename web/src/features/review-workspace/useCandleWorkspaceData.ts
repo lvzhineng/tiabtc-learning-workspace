@@ -41,7 +41,8 @@ export function useCandleWorkspaceData(
   timeframe: ReviewTimeframe,
   replayState: ReplayState,
   idleAnchorTimeMs: number | null = null,
-  market: 'perpetual' | 'cfd' = 'perpetual'
+  market: 'perpetual' | 'cfd' = 'perpetual',
+  enabled = true
 ): CandleWorkspaceData {
   const { fetchChartCandles, fetchEarlierCandles, fetchLaterCandles, fetchReplayCandles } =
     market === 'cfd' ? cfdApi : marketApi;
@@ -81,6 +82,7 @@ export function useCandleWorkspaceData(
   );
 
   useEffect(() => {
+    if (!enabled) return;
     mainRequestRef.current?.abort();
     earlierRequestRef.current?.abort();
     laterRequestRef.current?.abort();
@@ -187,7 +189,7 @@ export function useCandleWorkspaceData(
       laterRequestRef.current?.abort();
       futureRequestControllerRef.current?.abort();
     };
-  }, [contextKey, reloadToken]);
+  }, [contextKey, enabled, reloadToken]);
 
   const loadEarlier = useCallback(() => {
     if (replayStateRef.current.status !== 'idle' && replayStateRef.current.daySession) return;

@@ -51,7 +51,7 @@ DATABASE_FILE = DEFAULT_DATABASE_FILE
 SEED_DATABASE_FILE = ROOT / "data" / "tiabtc-review-seed.sqlite"
 HOST = "127.0.0.1"
 PORT = 8765
-API_VERSION = 25
+API_VERSION = 27
 VALID_STATUSES = {"unlearned", "learning", "learned"}
 VALID_SYMBOLS = {"BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "DOGEUSDT", "XRPUSDT"}
 VALID_INTERVALS = {"1", "5", "15", "60", "240", "D", "W"}
@@ -206,6 +206,15 @@ def initialize_database():
     with DATABASE_LOCK, database() as connection:
         connection.execute("PRAGMA journal_mode=WAL")
         connection.executescript(WORKSPACE_TABLES_SQL)
+        cfd_range_columns = {
+            row["name"] for row in connection.execute("PRAGMA table_info(cfd_cache_ranges)")
+        }
+        if "cache_version" not in cfd_range_columns:
+            # Legacy ranges may contain bars captured before close. Keep the
+            # candles, but verify requested windows before trusting coverage.
+            connection.execute(
+                "ALTER TABLE cfd_cache_ranges ADD COLUMN cache_version INTEGER NOT NULL DEFAULT 0"
+            )
         fill_columns = {
             row["name"]
             for row in connection.execute("PRAGMA table_info(position_fills)").fetchall()
@@ -2918,7 +2927,7 @@ def resolve_position_candle_venue(symbol, preferred_venue=None):
     # 未带 venue 时仍按 Bybit 目录决定，避免把主流合约误送到本所。
     compact = str(symbol or "").strip().upper()
     preferred = str(preferred_venue or "").strip().lower()
-    if preferred == "gate-cfd":
+    if preferred in {"gate-cfd", "bybit"}:
         return preferred
     if compact in POSITION_REVIEW_BYBIT_CANDLE_SYMBOLS:
         return "bybit"

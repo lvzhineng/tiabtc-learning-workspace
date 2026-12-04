@@ -30,6 +30,9 @@ _Avoid_: Video Chart, Historical Chart
 A Review Mode anchored to a user-selected symbol and start time, with future candlesticks hidden until explicitly revealed.
 _Avoid_: Backtest, Video Replay
 
+**Strategy Approval Link**:
+A URL that pauses Free Replay in Global Markets (Gate CFD) at the candidate's entry candle and displays temporary price levels. Saving a Review Archive can capture these horizontal lines.
+
 **Trade Review**:
 An optional Review Mode anchored to a completed imported trade, showing that trade's entry and exit markers.
 _Avoid_: Free Replay, Paper Trade

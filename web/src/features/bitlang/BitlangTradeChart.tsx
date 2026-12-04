@@ -15,6 +15,7 @@ import {
 } from '@/api/candle-window-cache';
 import { ChartCanvas } from '@/chart/ChartCanvas';
 import { useChartExport } from '@/chart/useChartExport';
+import { useReferencePriceOffset } from '@/chart/useReferencePriceOffset';
 import { mergeCandleWindow } from '@/chart/candle-retention';
 import { formatPrice, pricePrecision } from '@/chart/chart-price';
 import {
@@ -119,9 +120,19 @@ export function BitlangTradeChart({
   const selectedDrawing = drawings.find(
     (drawing) => drawing.id === selectedDrawingId
   );
+  const contextReady = loadedContextKey === chartContextKey;
+  const calibrationSamples = useMemo(() => [
+    { timeMs: entryTimeMs, price: trade.entryPrice },
+    { timeMs: exitTimeMs, price: trade.exitPrice },
+  ], [entryTimeMs, exitTimeMs, trade.entryPrice, trade.exitPrice]);
+  const loadMinutes = useCallback(async (start: number, end: number, signal: AbortSignal) =>
+    (await fetchBitlangTradeCandles(symbol, '1', start, end, signal)).candles, [symbol]);
+  const { displayedCandles, offsetTitle, offsetLabel } = useReferencePriceOffset(
+    candles, contextReady, 'bitlang', trade.instrument, 'bybit', calibrationSamples, loadMinutes
+  );
 
   const { copyingChart, exportingCard, copyChart, exportCard } = useChartExport(chartRootRef, themeMode, {
-    symbol, timeframe: TIMEFRAME_DISPLAY_MAP[timeframe], source: 'Bybit',
+    symbol, timeframe: TIMEFRAME_DISPLAY_MAP[timeframe], source: 'Bybit' + offsetLabel,
   }, {
     title: `bit浪浪 ${symbol} 第 ${trade.sequence} 笔交易复盘`,
     details: [trade.direction, `开仓 ${formatChartTime(entryTimeMs, timeframe)}`, `平仓 ${formatChartTime(exitTimeMs, timeframe)}`],
@@ -337,8 +348,6 @@ export function BitlangTradeChart({
     setActiveTool('select');
   }, [setActiveTool]);
 
-  const contextReady = loadedContextKey === chartContextKey;
-  const displayedCandles = contextReady ? candles : [];
   const chartLoading = loading || !contextReady;
   const chartError = contextReady ? error : null;
   const chartWarning = contextReady ? warning : null;
@@ -400,6 +409,10 @@ export function BitlangTradeChart({
           onClose={toggleObjectTree}
         />
       )}
+      <div className="posrev-chart-controls posrev-chart-overlay-actions">
+      {displayedCandles.length > 0 && !chartLoading && (
+        <div className="posrev-venue-badge" title={offsetTitle}>{candleVenueLabel('bybit')}{offsetLabel}</div>
+      )}
       <button
         type="button"
         className="posrev-copy-chart"
@@ -414,6 +427,7 @@ export function BitlangTradeChart({
         disabled={exportingCard || copyingChart || displayedCandles.length === 0}>
         {exportingCard ? '导出中…' : '导出复盘卡片'}
       </button>
+      </div>
       <ChartCanvas
         indicatorScope="bitlang"
         candles={displayedCandles}
@@ -475,9 +489,6 @@ export function BitlangTradeChart({
       )}
       {chartLoading && displayedCandles.length > 0 && (
         <div className="bitlang-venue-badge bitlang-refreshing">更新中</div>
-      )}
-      {displayedCandles.length > 0 && !chartLoading && (
-        <div className="bitlang-venue-badge">{candleVenueLabel('bybit')}</div>
       )}
     </div>
   );

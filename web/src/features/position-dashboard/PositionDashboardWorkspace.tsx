@@ -35,12 +35,13 @@ function loadDashboardUiState() {
   const storedMarket = storedString(stored.market, 'all', ['all', 'crypto', 'cfd', 'exness']);
   const isOverviewV2 = stored.overviewVersion === 2;
   return {
-    dateRange: (isOverviewV2 ? storedString(stored.dateRange, 'all', [
+    dateRange: storedString(
+      isOverviewV2 && (stored.dateRange !== 'all' || stored.dateRangeVersion === 2)
+        ? stored.dateRange
+        : undefined,
       '7d',
-      '30d',
-      '90d',
-      'all',
-    ]) : 'all') as DateRangeFilter,
+      ['7d', '30d', '90d', 'all'],
+    ) as DateRangeFilter,
     symbolFilter: storedString(stored.symbolFilter, 'all', undefined, 40),
     market: (isOverviewV2 ? storedMarket : 'all') as DashboardMarket,
     moneyCurrency: storedString(stored.moneyCurrency, '', undefined, 24),
@@ -149,6 +150,7 @@ export function PositionDashboardWorkspace({
     writeLocalUiState(POSITION_DASHBOARD_UI_STORAGE_KEY, {
       market,
       dateRange,
+      dateRangeVersion: 2,
       overviewVersion: 2,
       symbolFilter,
       sideFilter,

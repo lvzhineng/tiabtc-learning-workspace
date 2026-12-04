@@ -171,6 +171,7 @@ class ChartCacheTests(TemporaryWorkspaceDatabase):
                 study_server.resolve_position_candle_venue("SHIBUSDT"),
                 "bitget",
             )
+            self.assertEqual(study_server.resolve_position_candle_venue("SHIBUSDT", "bybit"), "bybit")
 
     def test_position_review_falls_back_to_bybit_when_venue_fetch_fails(self):
         bybit_row = {
@@ -846,6 +847,111 @@ class PositionReviewStorageTests(TemporaryWorkspaceDatabase):
         with self.assertRaisesRegex(ValueError, "请先同步"):
             study_server.load_position_review_candles("XAGUSD", "1", start, start + 60000, "gate-cfd")
 
+    def test_cfd_live_candles_expire_and_are_rechecked_after_close_and_restart(self):
+        from cfd_replay_data import CfdReplayData
+        from gate_cfd_provider import CFD_INTERVAL_MS
+        start = 1700000000000  # Deliberately not UTC midnight or interval-aligned.
+        for interval, step in CFD_INTERVAL_MS.items():
+            with self.subTest(interval=interval):
+                provider = mock.Mock()
+                row = {"timestamp": start, "open": 100, "high": 120, "low": 90, "close": 101}
+                provider.fetch.return_value = [row]
+                replay = CfdReplayData(study_server.database, study_server.DATABASE_LOCK, provider)
+                with mock.patch("cfd_replay_data.time.time", return_value=(start + 30000) / 1000) as clock:
+                    first = replay.load_position_window("EURUSD", interval, start, start)
+                    replay.load_position_window("EURUSD", interval, start, start)
+                    self.assertEqual(provider.fetch.call_count, 1)
+                    self.assertEqual(first["candles"][0]["close"], 101)
+                    with study_server.database() as connection:
+                        self.assertEqual(connection.execute(
+                            "SELECT COUNT(*) FROM cfd_cache_ranges WHERE symbol='EURUSD' AND interval=?",
+                            (interval,),
+                        ).fetchone()[0], 0)
+                    clock.return_value += 30
+                    provider.fetch.return_value = [{**row, "close": 105}]
+                    self.assertEqual(replay.load_position_window("EURUSD", interval, start, start)["candles"][0]["close"], 105)
+                    self.assertEqual(provider.fetch.call_count, 2)
+                    # No visits for several periods, then a new server process.
+                    clock.return_value = (start + 4 * step + 3600000) / 1000
+                    replay = CfdReplayData(study_server.database, study_server.DATABASE_LOCK, provider)
+                    provider.fetch.return_value = [{**row, "close": 109}]
+                    corrected = replay.load_position_window("EURUSD", interval, start, start)
+                    self.assertEqual(corrected["candles"][0]["close"], 109)
+                    replay.load_position_window("EURUSD", interval, start, start)
+                    self.assertEqual(provider.fetch.call_count, 3)
+
+    def test_cfd_legacy_ranges_revalidate_only_requested_window_and_preserve_offline_data(self):
+        from cfd_replay_data import CfdReplayData
+        start, step = 1700000000000, 86400000
+        with study_server.database() as connection:
+            # Exercise migration of the actual five-column legacy schema.
+            connection.execute("ALTER TABLE cfd_cache_ranges DROP COLUMN cache_version")
+            connection.execute("INSERT INTO cfd_cache_ranges VALUES ('JPN225', 'D', ?, ?, 1)", (start - 100 * step, start + 100 * step))
+            connection.execute("INSERT INTO cfd_candles VALUES ('JPN225', 'D', ?, 100, 120, 90, 101)", (start,))
+        study_server.initialize_database()
+        provider = mock.Mock()
+        replay = CfdReplayData(study_server.database, study_server.DATABASE_LOCK, provider)
+        offline = replay.load_position_window("JPN225", "D", start, start, offline=True)
+        self.assertEqual(offline["candles"][0]["close"], 101)
+        provider.fetch.assert_not_called()
+        provider.fetch.side_effect = RuntimeError("offline upstream")
+        failed = replay.load_position_window("JPN225", "D", start, start)
+        self.assertIn("offline upstream", failed["warning"])
+        self.assertEqual(replay._missing("JPN225", "D", start, start), [(start, start)])
+        provider.fetch.side_effect = None
+        provider.fetch.return_value = [{"timestamp": start, "open": 100, "high": 120, "low": 90, "close": 109}]
+        replay = CfdReplayData(study_server.database, study_server.DATABASE_LOCK, provider)
+        corrected = replay.load("JPN225", "D", anchor=start, limit=1)
+        self.assertEqual(corrected["candles"][0]["close"], 109)
+        provider.fetch.assert_called_with("JPN225", "D", start=start, end=start)
+        self.assertEqual(replay._missing("JPN225", "D", start - step, start), [(start - step, start - 1)])
+        with study_server.database() as connection:
+            self.assertEqual(connection.execute("SELECT COUNT(*) FROM cfd_cache_ranges WHERE cache_version=0").fetchone()[0], 1)
+            self.assertEqual(connection.execute("SELECT COUNT(*) FROM cfd_candles").fetchone()[0], 1)
+
+    def test_cfd_live_freshness_is_scoped_to_range_and_does_not_survive_closure(self):
+        from cfd_replay_data import CfdReplayData
+        start, step = 1700000000000, 60000
+        provider = mock.Mock()
+        provider.fetch.return_value = []
+        replay = CfdReplayData(study_server.database, study_server.DATABASE_LOCK, provider)
+        with mock.patch("cfd_replay_data.time.time", return_value=(start + step + 29000) / 1000) as clock:
+            replay._ensure("EURUSD", "1", start, start)
+            self.assertEqual(replay._missing("EURUSD", "1", start, start), [])
+            self.assertEqual(replay._missing("EURUSD", "1", start + 1, start + 1), [(start + 1, start + 1)])
+            clock.return_value += 2  # Still inside TTL, but past the closed-bar safety margin.
+            self.assertEqual(replay._missing("EURUSD", "1", start, start), [(start, start)])
+            replay._ensure("EURUSD", "1", start + step, start + step)
+            self.assertEqual(replay._missing("EURUSD", "1", start, start), [(start, start)])
+            self.assertEqual(replay._missing("XAUUSD", "1", start + step, start + step), [(start + step, start + step)])
+
+    def test_cfd_live_window_reuses_range_until_a_bar_settles(self):
+        from cfd_replay_data import CfdReplayData
+        stamp = 1700000000000
+        provider = mock.Mock()
+        provider.fetch.return_value = [{"timestamp": stamp, "open": 1, "high": 2, "low": 1, "close": 2}]
+        replay = CfdReplayData(study_server.database, study_server.DATABASE_LOCK, provider)
+        with mock.patch("cfd_replay_data.time.time") as clock:
+            for seconds in (80, 81, 82, 89, 90, 91):
+                clock.return_value = stamp / 1000 + seconds
+                replay._ensure("EURUSD", "1", stamp - 180000, stamp + 80000)
+                self.assertEqual(provider.fetch.call_count, 1 if seconds < 90 else 2)
+
+    def test_cfd_slow_fetch_and_dst_day_do_not_certify_unfinished_candles(self):
+        from cfd_replay_data import CfdReplayData
+        start, step = 1700000000000, 86400000
+        provider = mock.Mock()
+        replay = CfdReplayData(study_server.database, study_server.DATABASE_LOCK, provider)
+        with mock.patch("cfd_replay_data.time.time", return_value=(start + step + 3599000) / 1000) as clock:
+            def slow_fetch(*args, **kwargs):
+                clock.return_value += 2
+                return [{"timestamp": start, "open": 100, "high": 120, "low": 90, "close": 101}]
+            provider.fetch.side_effect = slow_fetch
+            replay._ensure("JPN225", "D", start, start)
+            self.assertEqual(replay._missing("JPN225", "D", start, start), [(start, start)])
+            with study_server.database() as connection:
+                self.assertEqual(connection.execute("SELECT COUNT(*) FROM cfd_cache_ranges").fetchone()[0], 0)
+
     def test_reader_only_fetches_fills_in_active_venue_symbol_time_scopes(self):
         import position_review_reader
         with study_server.database() as connection:
@@ -864,6 +970,7 @@ class PositionReviewStorageTests(TemporaryWorkspaceDatabase):
             state = study_server.get_position_review_state()
         self.assertEqual([fill["execId"] for fill in assignment.call_args.args[1]], ["inside"])
         self.assertEqual(state["positions"][0]["fills"][0]["execId"], "inside")
+        self.assertEqual(state["positions"][0]["calibrationSamples"], [{"timeMs": 1700000000000, "price": 60000}])
 
     def setUp(self):
         super().setUp()
@@ -1379,7 +1486,13 @@ class PositionFillTests(unittest.TestCase):
             },
         ]
 
-        assigned = study_server.assign_fills_to_positions(positions, fills)[(None, "pos-a")]
+        for row in [*positions, *fills]:
+            row["venue"] = "bitget"
+        samples = {}
+        assigned = study_server.assign_fills_to_positions(positions, fills, calibration_samples=samples)[("bitget", "pos-a")]
+        self.assertEqual(samples[("bitget", "pos-a")], [
+            {"timeMs": fill["timeMs"], "price": fill["price"]} for fill in fills
+        ])
 
         self.assertEqual([item["kind"] for item in assigned], ["open", "reduce", "close"])
         self.assertEqual([item["quantity"] for item in assigned], [1.0, 0.5, 0.5])

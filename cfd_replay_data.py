@@ -7,6 +7,9 @@ from datetime import datetime
 
 from gate_cfd_provider import CFD_INTERVAL_MS, validate_cfd_scope, validate_cfd_position_scope
 
+CFD_CACHE_VERSION = 1
+LIVE_CACHE_SECONDS = 30
+
 
 class CfdReplayData:
     def __init__(self, database, database_lock, provider):
@@ -16,6 +19,7 @@ class CfdReplayData:
         self.locks_guard = threading.Lock()
         self.locks = {}
         self.failures = {}
+        self.live_ranges = {}
 
     def _lock(self, symbol, interval):
         with self.locks_guard:
@@ -30,8 +34,16 @@ class CfdReplayData:
             ).fetchall()
         return [dict(row) for row in rows]
 
-    def _store(self, symbol, interval, start, end, candles):
-        now = time.time()
+    @staticmethod
+    def _closed_end(interval, observed_at):
+        # Daily/weekly sessions can span an extra hour at the DST transition.
+        # This only delays permanent caching; it never shifts candle timestamps.
+        grace = 3600_000 if interval in {"D", "W"} else 30_000
+        return int(observed_at * 1000) - CFD_INTERVAL_MS[interval] - grace
+
+    def _store(self, symbol, interval, start, end, candles, *, observed_at=None):
+        now = time.time() if observed_at is None else observed_at
+        closed_end = min(end, self._closed_end(interval, now))
         with self.database_lock, self.database() as connection:
             connection.executemany(
                 "INSERT INTO cfd_candles VALUES (?, ?, ?, ?, ?, ?, ?) "
@@ -39,48 +51,65 @@ class CfdReplayData:
                 "open=excluded.open, high=excluded.high, low=excluded.low, close=excluded.close",
                 [(symbol, interval, row["timestamp"], row["open"], row["high"], row["low"], row["close"]) for row in candles],
             )
-            ranges = connection.execute(
-                "SELECT start_timestamp, end_timestamp, fetched_at FROM cfd_cache_ranges "
-                "WHERE symbol=? AND interval=? AND end_timestamp>=? AND start_timestamp<=?",
-                (symbol, interval, start - 1, end + 1),
-            ).fetchall()
-            connection.execute(
-                "DELETE FROM cfd_cache_ranges WHERE symbol=? AND interval=? "
-                "AND end_timestamp>=? AND start_timestamp<=?",
-                (symbol, interval, start - 1, end + 1),
-            )
-            connection.execute(
-                "INSERT INTO cfd_cache_ranges VALUES (?, ?, ?, ?, ?)",
-                (symbol, interval, min([start, *[row["start_timestamp"] for row in ranges]]),
-                 max([end, *[row["end_timestamp"] for row in ranges]]), now),
-            )
+            if start <= closed_end:
+                self._store_closed_range(connection, symbol, interval, start, closed_end, now)
+        if closed_end < end:
+            key = (symbol, interval)
+            recent = [item for item in self.live_ranges.get(key, []) if 0 <= now - item[2] < LIVE_CACHE_SECONDS]
+            live_left = max(start, closed_end + 1)
+            # An empty live range expires when its end settles or the TTL elapses.
+            first_to_settle = min((row["timestamp"] for row in candles
+                                   if live_left <= row["timestamp"] <= end), default=end)
+            recent.append((live_left, end, now, first_to_settle))
+            self.live_ranges[key] = recent[-64:]
+            if len(self.live_ranges) > 128:
+                self.live_ranges.pop(next(iter(self.live_ranges)))
+
+    def _store_closed_range(self, connection, symbol, interval, start, end, now):
+        ranges = connection.execute(
+            "SELECT start_timestamp, end_timestamp FROM cfd_cache_ranges "
+            "WHERE symbol=? AND interval=? AND end_timestamp>=? AND start_timestamp<=? AND cache_version=?",
+            (symbol, interval, start - 1, end + 1, CFD_CACHE_VERSION),
+        ).fetchall()
+        connection.execute(
+            "DELETE FROM cfd_cache_ranges WHERE symbol=? AND interval=? "
+            "AND end_timestamp>=? AND start_timestamp<=? AND cache_version=?",
+            (symbol, interval, start - 1, end + 1, CFD_CACHE_VERSION),
+        )
+        connection.execute(
+            "INSERT INTO cfd_cache_ranges "
+            "(symbol, interval, start_timestamp, end_timestamp, fetched_at, cache_version) VALUES (?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(symbol, interval, start_timestamp, end_timestamp) DO UPDATE SET "
+            "fetched_at=excluded.fetched_at, cache_version=excluded.cache_version",
+            (symbol, interval, min([start, *[row["start_timestamp"] for row in ranges]]),
+             max([end, *[row["end_timestamp"] for row in ranges]]), now, CFD_CACHE_VERSION),
+        )
 
     def _missing(self, symbol, interval, start, end):
-        now_ms = int(time.time() * 1000)
+        now = time.time()
         with self.database() as connection:
             ranges = connection.execute(
                 "SELECT start_timestamp, end_timestamp FROM cfd_cache_ranges "
                 "WHERE symbol=? AND interval=? AND end_timestamp>=? AND start_timestamp<=? "
-                "ORDER BY start_timestamp",
-                (symbol, interval, start, end),
+                "AND cache_version=? ORDER BY start_timestamp",
+                (symbol, interval, start, end, CFD_CACHE_VERSION),
             ).fetchall()
-        # Live bars are re-read at most once per 30 seconds by _ensure.
+        coverage = [(row["start_timestamp"], row["end_timestamp"]) for row in ranges]
+        # A live read cannot certify a now-closed candle, even inside the TTL.
+        # Freshness belongs to the queried range, never a merged history range.
+        closed_end = self._closed_end(interval, now)
+        for left, right, fetched_at, first_to_settle in self.live_ranges.get((symbol, interval), []):
+            if 0 <= now - fetched_at < LIVE_CACHE_SECONDS and first_to_settle > closed_end:
+                coverage.append((left, right))
         cursor, missing = start, []
-        for row in ranges:
-            left, right = row["start_timestamp"], row["end_timestamp"]
+        for left, right in sorted(coverage):
+            if right < cursor or left > end:
+                continue
             if left > cursor:
                 missing.append((cursor, min(end, left - 1)))
             cursor = max(cursor, right + 1)
         if cursor <= end:
             missing.append((cursor, end))
-        if end >= now_ms - CFD_INTERVAL_MS[interval] * 2:
-            with self.database() as connection:
-                recent = connection.execute(
-                    "SELECT MAX(fetched_at) FROM cfd_cache_ranges WHERE symbol=? AND interval=? AND end_timestamp>=?",
-                    (symbol, interval, end),
-                ).fetchone()[0]
-            if recent is None or time.time() - recent >= 30:
-                missing.append((max(start, now_ms - CFD_INTERVAL_MS[interval] * 2), end))
         return missing
 
     def _fetch(self, symbol, interval, **params):
@@ -106,9 +135,10 @@ class CfdReplayData:
             cursor = left
             while cursor <= right:
                 page_end = min(right, cursor + 499 * step)
+                observed_at = time.time()
                 candles = self._fetch(symbol, interval, start=cursor, end=page_end)
                 candles = [row for row in candles if cursor <= row["timestamp"] <= page_end]
-                self._store(symbol, interval, cursor, page_end, candles)
+                self._store(symbol, interval, cursor, page_end, candles, observed_at=observed_at)
                 cursor = page_end + 1
 
     def _before(self, symbol, interval, end, count):
@@ -127,13 +157,14 @@ class CfdReplayData:
         candles = {row["timestamp"]: row for row in cached}
         cursor = cached[0]["timestamp"] - 1 if cached else end
         while len(candles) < count:
+            observed_at = time.time()
             page = self._fetch(symbol, interval, end=cursor, limit=min(500, count - len(candles)))
             page = [row for row in page if row["timestamp"] <= cursor]
             if not page:
-                self._store(symbol, interval, max(1, cursor - 500 * step), cursor, [])
+                self._store(symbol, interval, max(1, cursor - 500 * step), cursor, [], observed_at=observed_at)
                 break
             left = page[0]["timestamp"]
-            self._store(symbol, interval, left, cursor, page)
+            self._store(symbol, interval, left, cursor, page, observed_at=observed_at)
             candles.update((row["timestamp"], row) for row in page)
             cursor = left - 1
             if cursor <= 0:

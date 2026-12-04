@@ -306,6 +306,12 @@
   white-space: nowrap;
 }
 
+.posrev-group-count {
+  color: var(--text-muted);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
 .posrev-row-meta {
   display: flex;
   align-items: center;
@@ -536,6 +542,15 @@
   overflow: auto;
 }
 
+.posrev-group-member {
+  display: grid;
+  gap: 6px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border-color);
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
 .posrev-detail-drawer .posrev-panel {
   display: block;
   min-height: 100%;
@@ -746,6 +761,10 @@
 }
 
 .posrev-credentials > * { flex-shrink: 0; }
+
+.posrev-chart-overlay-actions .posrev-venue-badge[title] {
+  pointer-events: auto;
+}
 
 .posrev-copy-chart {
   position: absolute;

@@ -80,7 +80,8 @@ export function useDrawingWorkspace(
   timeframe: ReviewTimeframe,
   persistence: DrawingPersistence = 'server',
   extraScope?: ExtraDrawingScope,
-  suspended = false
+  suspended = false,
+  loadEnabled = true
 ): DrawingWorkspace {
   const reviewSessionId = extraScope && 'reviewSessionId' in extraScope ? extraScope.reviewSessionId : '';
   const [drawingSaveCount, setDrawingSaveCount] = useState(0);
@@ -124,7 +125,7 @@ export function useDrawingWorkspace(
   const [undoStack, setUndoStack] = useState<DrawingToolState[][]>([]);
   const [redoStack, setRedoStack] = useState<DrawingToolState[][]>([]);
   const [hydratedWorkspaceKey, setHydratedWorkspaceKey] = useState('');
-  const ready = hydratedWorkspaceKey === drawingWorkspaceKey && !suspended;
+  const ready = loadEnabled && hydratedWorkspaceKey === drawingWorkspaceKey && !suspended;
 
   useEffect(() => {
     writeLocalUiState(DRAWING_UI_STORAGE_KEY, { magnetEnabled });
@@ -227,6 +228,7 @@ export function useDrawingWorkspace(
   );
 
   useEffect(() => {
+    if (!loadEnabled) return;
     const loadScope = loadScopeRef.current;
     const workspaceRevision = ++workspaceRevisionRef.current;
     const controller = new AbortController();
@@ -299,7 +301,7 @@ export function useDrawingWorkspace(
         workspaceRevisionRef.current += 1;
       }
     };
-  }, [drawingWorkspaceKey, persistence, replaceLocalDrawings, fetchDrawings]);
+  }, [drawingWorkspaceKey, persistence, replaceLocalDrawings, fetchDrawings, loadEnabled]);
 
   const saveDrawingState = useCallback(
     async (toolState: DrawingToolState) => {

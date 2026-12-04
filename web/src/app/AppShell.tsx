@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { fetchSymbols, fetchChartConfig } from '@/api/market-api';
 import {
   Activity,
@@ -15,7 +15,8 @@ import {
 } from 'lucide-react';
 import { ShortcutHelpModal } from '@/ui/feedback/ShortcutHelpModal';
 import { SettingsModal } from '@/app/SettingsModal';
-import { ReviewSessionWorkspace as ChartWorkspace } from '@/features/review-workspace/ReviewSessionWorkspace';
+import { ReviewSessionWorkspace } from '@/features/review-workspace/ReviewSessionWorkspace';
+import { CFD_SETUP_PARAMS, parseCfdSetupLink, readCfdSetupSearch } from '@/features/review-workspace/cfd-setup-link';
 import { LearningWorkspace } from '@/features/learning/LearningWorkspace';
 import { BitlangTradeWorkspace } from '@/features/bitlang/BitlangTradeWorkspace';
 import { PositionReviewWorkspace } from '@/features/position-review/PositionReviewWorkspace';
@@ -26,24 +27,25 @@ import { parseVideoPublishedTimeMs } from '@/chart/chart-time';
 type WorkspaceTab = 'learning' | 'review' | 'cfd' | 'bitlang' | 'positions';
 export type ThemeMode = 'dark' | 'light';
 
+const VIDEO_REVIEW_PARAMS = ['videoId', 'videoTitle', 'anchorTimeMs'];
+
 function writeWorkspaceUrl(
   tab: WorkspaceTab,
-  videoContext: VideoReviewContext | null
+  videoContext: VideoReviewContext | null,
+  cfdSetupSearch = ''
 ) {
   const url = new URL(window.location.href);
   if (tab === 'learning') url.searchParams.delete('tab');
   else url.searchParams.set('tab', tab);
   url.searchParams.delete('view');
+  for (const key of [...VIDEO_REVIEW_PARAMS, ...CFD_SETUP_PARAMS]) url.searchParams.delete(key);
   if (tab === 'review' && videoContext) {
     url.searchParams.set('videoId', videoContext.videoId);
     url.searchParams.set('videoTitle', videoContext.title);
     url.searchParams.set('symbol', videoContext.symbol);
     url.searchParams.set('anchorTimeMs', String(videoContext.anchorTimeMs));
-  } else {
-    url.searchParams.delete('videoId');
-    url.searchParams.delete('videoTitle');
-    url.searchParams.delete('symbol');
-    url.searchParams.delete('anchorTimeMs');
+  } else if (tab === 'cfd') {
+    for (const [key, value] of new URLSearchParams(cfdSetupSearch)) url.searchParams.set(key, value);
   }
   window.history.replaceState(null, '', url);
 }
@@ -95,9 +97,32 @@ export function AppShell() {
 
   const [videoReviewContext, setVideoReviewContext] =
     useState<VideoReviewContext | null>(initialVideoReviewContext);
+  const [cfdSetupSearch, setCfdSetupSearch] = useState(() => readCfdSetupSearch(new URLSearchParams(window.location.search)));
+  const [urlRevision, setUrlRevision] = useState(0);
+  const cfdLink = useMemo(() => parseCfdSetupLink(new URLSearchParams(cfdSetupSearch)), [cfdSetupSearch]);
   const [showShortcuts, setShowShortcuts] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const [showHeaderIntro, setShowHeaderIntro] = useState(true);
+
+  useEffect(() => {
+    const handlePopState = () => {
+      setActiveTab(initialWorkspaceTab());
+      setVideoReviewContext(initialVideoReviewContext());
+      setCfdSetupSearch(readCfdSetupSearch(new URLSearchParams(window.location.search)));
+      setUrlRevision((revision) => revision + 1);
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, []);
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const hasVideoParamsInCfd = activeTab === 'cfd' && VIDEO_REVIEW_PARAMS.some((key) => params.has(key));
+    const hasSetupParamsInReview = activeTab === 'review' && CFD_SETUP_PARAMS.some((key) => key !== 'symbol' && params.has(key));
+    if (hasVideoParamsInCfd || hasSetupParamsInReview) {
+      writeWorkspaceUrl(activeTab, videoReviewContext, cfdSetupSearch);
+    }
+  }, [activeTab, videoReviewContext, cfdSetupSearch, urlRevision]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => setShowHeaderIntro(false), 1500);
@@ -156,10 +181,15 @@ export function AppShell() {
     (tab: WorkspaceTab, videoContext: VideoReviewContext | null = null) => {
       setVideoReviewContext(videoContext);
       setActiveTab(tab);
-      writeWorkspaceUrl(tab, tab === 'review' ? videoContext : null);
+      writeWorkspaceUrl(tab, videoContext, cfdSetupSearch);
     },
-    []
+    [cfdSetupSearch]
   );
+
+  const clearCfdSetupLink = useCallback(() => {
+    setCfdSetupSearch('');
+    if (new URLSearchParams(window.location.search).get('tab') === 'cfd') writeWorkspaceUrl('cfd', null);
+  }, []);
 
   const navigateToTab = useCallback(
     (tab: WorkspaceTab) => {
@@ -315,13 +345,15 @@ export function AppShell() {
         {activeTab === 'learning' ? (
           <LearningWorkspace onOpenVideoReview={handleOpenVideoReview} />
         ) : activeTab === 'review' ? (
-          <ChartWorkspace
-            key={videoReviewContext?.videoId ?? 'market'}
+          <ReviewSessionWorkspace
+            key={`review:${urlRevision}:${videoReviewContext?.videoId ?? 'market'}`}
             initialVideoContext={videoReviewContext}
             themeMode={themeMode}
           />
         ) : activeTab === 'cfd' ? (
-          <ChartWorkspace key="cfd" market="cfd" themeMode={themeMode} />
+          <ReviewSessionWorkspace key={`cfd:${urlRevision}`} market="cfd" themeMode={themeMode}
+            cfdSetup={cfdLink.setup} cfdSetupWarning={cfdLink.warning}
+            onClearCfdSetup={cfdSetupSearch ? clearCfdSetupLink : undefined} />
         ) : activeTab === 'positions' ? (
           <PositionReviewWorkspace themeMode={themeMode} />
         ) : (

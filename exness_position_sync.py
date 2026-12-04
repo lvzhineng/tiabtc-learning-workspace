@@ -562,7 +562,7 @@ class ExnessPositionSync:
 
 
 def enrich_positions(connection, positions):
-    """Attach account currency and exact API deal fills to API-linked rows."""
+    """Attach account scope, currency and exact API deal fills to API-linked rows."""
     for position in positions:
         if position.get("venue") != "exness":
             continue
@@ -573,6 +573,7 @@ def enrich_positions(connection, positions):
         if not link:
             position["currency"] = None
             continue
+        position["exnessAccountScope"] = link["scope"]
         position["currency"] = link["currency"] or None
         rows = connection.execute(
             """SELECT payload_json FROM exness_api_deals

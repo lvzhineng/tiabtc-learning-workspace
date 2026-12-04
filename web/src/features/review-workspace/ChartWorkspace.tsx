@@ -2,6 +2,7 @@ import { TradingSessionControl } from '@/chart/TradingSessionControl';
 import { useEffect, useState, useCallback, useMemo, useRef, type ReactNode } from 'react';
 import type { ReviewSession, ReviewSessionState } from '@/api/review-session-api';
 import type { ReviewArchiveSnapshot } from './ReviewSessionWorkspace';
+import { cfdSetupDrawings, type CfdSetupLink } from './cfd-setup-link';
 import { serializeDrawing } from '@/features/drawings/drawing-engine';
 import {
   REVIEW_TIMEFRAMES,
@@ -66,6 +67,7 @@ import '@/styles/review-workspace.css';
 
 import {
   REVIEW_UI_STORAGE_KEY, REVIEW_LOCATION_STORAGE_KEY, DEFAULT_REVIEW_VISIBLE_SPAN,
+  MIN_REVIEW_TIMESTAMP_MS,
   normalizeReviewVisibleSpan, loadReviewUiPreferences, loadStoredReviewLocation,
   saveStoredReviewLocation, type StoredFreeReplay, type StoredReviewLocation,
 } from './review-ui-state';
@@ -75,6 +77,9 @@ interface ChartWorkspaceProps {
   themeMode?: 'dark' | 'light';
   market?: 'perpetual' | 'cfd';
   initialSession?: ReviewSession | null;
+  cfdSetup?: CfdSetupLink | null;
+  cfdSetupWarning?: string | null;
+  onClearCfdSetup?: () => void;
   archiveControls?: ReactNode;
   onArchiveSnapshotChange?: (snapshot: ReviewArchiveSnapshot) => void;
   onBeginArchive?: (state: ReviewSessionState) => Promise<void>;
@@ -86,6 +91,9 @@ export function ChartWorkspace({
   themeMode = 'dark',
   market = 'perpetual',
   initialSession = null,
+  cfdSetup,
+  cfdSetupWarning,
+  onClearCfdSetup,
   archiveControls,
   onArchiveSnapshotChange,
   onBeginArchive,
@@ -102,6 +110,13 @@ export function ChartWorkspace({
     () => initialSession ? {
       timeframe: initialSession.state.timeframe, timestampMs: initialSession.state.timestampMs,
       visibleSpan: initialSession.state.visibleSpan, replay: initialSession.state.replay,
+    } : cfdSetup ? {
+      timeframe: cfdSetup.timeframe, timestampMs: cfdSetup.entryTimeMs, visibleSpan: 80,
+      replay: {
+        startTimeMs: Math.max(MIN_REVIEW_TIMESTAMP_MS, cfdSetup.entryTimeMs - 6 * timeframeMs('60')),
+        cursorTimeMs: cfdSetup.entryTimeMs,
+        speed: 1,
+      },
     } : loadStoredReviewLocation(market)
   );
   const [initialUiPreferences] = useState(() => ({ ...loadReviewUiPreferences(market), ...initialSession?.state }));
@@ -114,17 +129,20 @@ export function ChartWorkspace({
   const restoredFreeReplay = initialSession ? initialSession.state.replay : initialVideoContext
     ? null
     : initialLocation?.replay ?? null;
-  const restoredFocusTimeMs = restoredFreeReplay && initialLocation
+  const restoredFocusTimeMs = cfdSetup?.entryTimeMs ?? (restoredFreeReplay && initialLocation
     ? restoredFreeReplay.cursorTimeMs - (initialSession ? 1 : timeframeMs(initialLocation.timeframe))
-    : restoredTimestampMs;
+    : restoredTimestampMs);
   const [symbols, setSymbols] = useState<string[]>(isCfd ? CFD_SYMBOLS.map((item) => item.symbol) : ['BTCUSDT']);
   const [cfdSymbols, setCfdSymbols] = useState<CfdSymbol[]>(CFD_SYMBOLS);
   const [catalogLoading, setCatalogLoading] = useState(isCfd);
   const [catalogWarning, setCatalogWarning] = useState<string | null>(null);
   const [catalogTrusted, setCatalogTrusted] = useState(false);
   const [catalogRefresh, setCatalogRefresh] = useState(0);
+  // A fresh backend has to register dynamic symbols from the directory first.
+  const waitingForSetupCatalog = Boolean(cfdSetup && (catalogLoading || catalogTrusted) &&
+    !cfdSymbols.some((item) => item.symbol === cfdSetup.symbol));
   const [activeSymbol, setActiveSymbol] = useState<string>(
-    initialVideoContext?.symbol || initialUiPreferences.symbol
+    cfdSetup?.symbol ?? initialVideoContext?.symbol ?? initialUiPreferences.symbol
   );
   const [activeTimeframe, setActiveTimeframe] = useState<ReviewTimeframe>(
     initialLocation?.timeframe || '60'
@@ -176,7 +194,7 @@ export function ChartWorkspace({
       visibleSpan = lastVisibleSpanRef.current,
       replay = replayMemoryRef.current
     ) => {
-      if (!Number.isFinite(timestampMs) || timestampMs <= 0) return;
+      if (cfdSetup || !Number.isFinite(timestampMs) || timestampMs <= 0) return;
       const normalizedVisibleSpan = normalizeReviewVisibleSpan(visibleSpan);
       lastVisibleSpanRef.current = normalizedVisibleSpan;
       pendingLocationRef.current = {
@@ -191,7 +209,7 @@ export function ChartWorkspace({
         250
       );
     },
-    [flushStoredReviewLocation]
+    [cfdSetup, flushStoredReviewLocation]
   );
 
   useEffect(() => {
@@ -204,7 +222,7 @@ export function ChartWorkspace({
 
   useEffect(() => {
     writeLocalUiState(isCfd ? 'tiabtc-cfd-ui-v1' : REVIEW_UI_STORAGE_KEY, {
-      symbol: initialVideoContext ? initialUiPreferences.symbol : activeSymbol,
+      symbol: initialVideoContext || cfdSetup ? initialUiPreferences.symbol : activeSymbol,
       isLogScale,
       sessionBands,
       showWeekendBands,
@@ -213,6 +231,7 @@ export function ChartWorkspace({
     });
   }, [
     activeSymbol,
+    cfdSetup,
     initialUiPreferences.symbol,
     initialUiPreferences.showEma20,
     initialVideoContext,
@@ -264,6 +283,8 @@ export function ChartWorkspace({
     return { status: 'idle' };
   });
   const daySession = isCfd && replayState.status !== 'idle' ? replayState.daySession : undefined;
+  const [setupEntryStatus, setSetupEntryStatus] = useState<'pending' | 'ready' | 'missing'>(cfdSetup ? 'pending' : 'ready');
+  const setupEntryPending = Boolean(cfdSetup && setupEntryStatus === 'pending');
 
   useEffect(() => {
     if (replayState.status === 'idle') return;
@@ -310,8 +331,27 @@ export function ChartWorkspace({
     activeTimeframe,
     replayState,
     timeframeSwitchAnchorTimeMs,
-    market
+    market,
+    !waitingForSetupCatalog
   );
+  useEffect(() => {
+    if (!cfdSetup || !setupEntryPending || loading || error) return;
+    const entryTimeMs = cfdSetup.entryTimeMs;
+    const step = timeframeMs(cfdSetup.timeframe);
+    const nextIndex = candles.findIndex((candle) => candle.timestampMs > entryTimeMs);
+    const entryCandle = nextIndex < 0 ? candles.at(-1) : candles[nextIndex - 1];
+    if (entryCandle && entryTimeMs < entryCandle.timestampMs + step) {
+      // The chart labels bars by open time, while replay reveals them at close.
+      const cursorTimeMs = entryCandle.timestampMs + step;
+      setChartFocusTimeMs(entryCandle.timestampMs);
+      setReplayState((current) => current.status === 'idle' ? current : {
+        ...current, cursorTimeMs, progressTimeMs: cursorTimeMs,
+      });
+      setSetupEntryStatus('ready');
+    } else {
+      setSetupEntryStatus('missing');
+    }
+  }, [candles, cfdSetup, error, loading, setupEntryPending]);
   // Gate serializes public requests; give today's candles priority.
   const previousDay = usePreviousDayCandles(activeSymbol, activeTimeframe, daySession?.date ?? null,
     !loading);
@@ -382,8 +422,10 @@ export function ChartWorkspace({
   } = useDrawingWorkspace(activeSymbol, activeTimeframe,
     initialSession ? 'session' : isCfd ? 'cfd' : 'server',
     initialSession ? { reviewSessionId: initialSession.id } : undefined,
-    archiveBusy
+    archiveBusy,
+    !waitingForSetupCatalog
   );
+  const setupDrawings = useMemo(() => cfdSetup ? cfdSetupDrawings(cfdSetup) : [], [cfdSetup]);
   const archiveState = useMemo<ReviewSessionState>(() => ({
     symbol: activeSymbol, timeframe: activeTimeframe,
     timestampMs: Math.min(Date.now(), replayState.status === 'idle'
@@ -398,10 +440,10 @@ export function ChartWorkspace({
   }), [activeSymbol, activeTimeframe, archiveViewport, replayState, isLogScale, sessionBands, showWeekendBands]);
   useEffect(() => {
     onArchiveSnapshotChange?.({
-      state: archiveState, drawings: allDrawings.map(serializeDrawing),
-      ready: drawingReady && !loading, flushDrawings: flushDrawingSaves, savingDrawings,
+      state: archiveState, drawings: [...allDrawings, ...setupDrawings].map(serializeDrawing),
+      ready: drawingReady && !loading && !setupEntryPending, flushDrawings: flushDrawingSaves, savingDrawings,
     });
-  }, [archiveState, allDrawings, drawingReady, loading, flushDrawingSaves, savingDrawings, onArchiveSnapshotChange]);
+  }, [archiveState, allDrawings, setupDrawings, drawingReady, loading, setupEntryPending, flushDrawingSaves, savingDrawings, onArchiveSnapshotChange]);
   const handleDrawingComplete = useCallback(() => {
     setActiveTool('select');
   }, [setActiveTool]);
@@ -421,6 +463,7 @@ export function ChartWorkspace({
     (nextTimeframe: ReviewTimeframe) => {
       if (daySession && !US_DAY_TIMEFRAMES.includes(nextTimeframe)) return;
       if (nextTimeframe === activeTimeframe) return;
+      onClearCfdSetup?.();
       const selectedDrawing = drawings.find(
         (drawing) => drawing.id === selectedDrawingId
       );
@@ -448,6 +491,7 @@ export function ChartWorkspace({
       daySession,
       chartFocusTimeMs,
       drawings,
+      onClearCfdSetup,
       replayState,
       scheduleStoredReviewLocation,
       selectedDrawingId,
@@ -457,6 +501,7 @@ export function ChartWorkspace({
   const handleSymbolChange = useCallback(
     (nextSymbol: string, options?: { resetToLatest?: boolean }) => {
       if (nextSymbol === activeSymbol) return;
+      onClearCfdSetup?.();
       if (initialSession && onBeginArchive) {
         void onBeginArchive({
           ...archiveState, symbol: nextSymbol, videoContext: null,
@@ -511,6 +556,7 @@ export function ChartWorkspace({
       isCfd,
       initialSession,
       onBeginArchive,
+      onClearCfdSetup,
       archiveState,
       daySession,
     ]
@@ -574,6 +620,7 @@ export function ChartWorkspace({
       cfdSymbols.some((item) => item.symbol === activeSymbol)) return;
     const fallback = cfdSymbols.find((item) => item.symbol === 'XAUUSD') ?? cfdSymbols[0];
     if (!fallback) return;
+    onClearCfdSetup?.();
     const now = Date.now();
     replayMemoryRef.current = null;
     setReplayState({ status: 'idle' });
@@ -582,8 +629,9 @@ export function ChartWorkspace({
     lastPositionTimeMsRef.current = now;
     setActiveSymbol(fallback.symbol);
     scheduleStoredReviewLocation(activeTimeframe, now);
-    toast.warning(`上次选择的品种已失效，已切换到 ${fallback.name}。`);
-  }, [activeSymbol, activeTimeframe, catalogLoading, catalogTrusted, cfdSymbols, initialSession, isCfd, scheduleStoredReviewLocation]);
+    toast.warning(cfdSetup ? `Gate CFD 品种目录中没有 ${activeSymbol}，已切换到 ${fallback.name}。`
+      : `上次选择的品种已失效，已切换到 ${fallback.name}。`);
+  }, [activeSymbol, activeTimeframe, catalogLoading, catalogTrusted, cfdSetup, cfdSymbols, initialSession, isCfd, onClearCfdSetup, scheduleStoredReviewLocation]);
 
   useEffect(() => {
     setHoveredCandle(null);
@@ -685,6 +733,7 @@ export function ChartWorkspace({
   }, [activeSymbol, activeTimeframe, candles, chartFocusTimeMs, loading, archiveState, onBeginArchive, archiveBusy]);
 
   const handleStopReplay = () => {
+    onClearCfdSetup?.();
     const lastReplayTimeMs =
       replayState.status === 'idle'
         ? lastPositionTimeMsRef.current
@@ -743,7 +792,7 @@ export function ChartWorkspace({
   );
 
   const handleNextBar = useCallback(() => {
-    if (replayState.status === 'idle' || archiveBusy || loading) return;
+    if (replayState.status === 'idle' || archiveBusy || loading || setupEntryPending) return;
     if (daySession && replayState.cursorTimeMs >= daySession.toMs) return;
     const nextCursorMs = getNextCursorTimeMs(
       candles,
@@ -807,6 +856,7 @@ export function ChartWorkspace({
     candles,
     isCfd,
     replayState,
+    setupEntryPending,
     prefetchFutureCandles,
     checkOpenTradesTriggers,
     archiveBusy,
@@ -815,7 +865,7 @@ export function ChartWorkspace({
   ]);
 
   const handlePrevBar = useCallback(() => {
-    if (replayState.status === 'idle' || archiveBusy) return;
+    if (replayState.status === 'idle' || archiveBusy || setupEntryPending) return;
     const cursor = replayState.cursorTimeMs;
     const start = replayState.startTimeMs;
     setReplayState((prev) => prev.status === 'idle' ? prev : { ...prev, status: 'paused' });
@@ -824,7 +874,7 @@ export function ChartWorkspace({
       setReplayState((prev) => prev.status === 'idle' || prev.cursorTimeMs !== cursor || prev.startTimeMs !== start
         ? prev : { ...prev, status: 'paused', cursorTimeMs: previous });
     });
-  }, [previousReplayCursor, replayState, archiveBusy]);
+  }, [previousReplayCursor, replayState, archiveBusy, setupEntryPending]);
 
   const handleTogglePlay = useCallback(() => {
     if (archiveBusy) return;
@@ -923,17 +973,18 @@ export function ChartWorkspace({
   const replayCursorTimeMs =
     replayState.status === 'idle' ? null : replayState.cursorTimeMs;
   const partialReplay = useReplayPartialCandle(
-    activeSymbol, activeTimeframe, market, daySession ? null : replayCursorTimeMs, candles, loading
+    activeSymbol, activeTimeframe, market, daySession || setupEntryPending ? null : replayCursorTimeMs, candles, loading
   );
   const revealedCandles = useMemo(
     () => {
+      if (setupEntryPending) return [];
       if (replayCursorTimeMs === null) return candles;
       const closed = filterVisibleCandles(candles, replayCursorTimeMs, activeTimeframe);
       if (daySession) return closed.filter((bar) => bar.interval === activeTimeframe &&
         bar.timestampMs >= daySession.fromMs && bar.timestampMs + timeframeMs(activeTimeframe) <= daySession.toMs);
       return partialReplay.candle ? [...closed, partialReplay.candle] : closed;
     },
-    [activeTimeframe, candles, replayCursorTimeMs, partialReplay.candle, daySession]
+    [activeTimeframe, candles, replayCursorTimeMs, partialReplay.candle, daySession, setupEntryPending]
   );
   // EMA and candles share this regular-session sequence; no overnight bars or hidden future bars.
   const visibleCandles = useMemo(() => daySession
@@ -1105,6 +1156,13 @@ export function ChartWorkspace({
           <span>正在复盘视频: {activeVideoTitle}</span>
         </div>
       )}
+      {cfdSetup && (
+        <div className="review-video-banner">
+          <Target size={14} color="var(--accent-blue)" />
+          <span>策略审批{cfdSetup.id && ` · ${cfdSetup.id}`} · {cfdSetup.symbol}
+            {cfdSetup.side && ` · ${cfdSetup.side === 'long' ? '多' : '空'}`} · 入场 {formatChartTime(cfdSetup.entryTimeMs)}</span>
+        </div>
+      )}
 
       <div className="review-toolbar">
         <div className="review-toolbar-left">
@@ -1163,6 +1221,7 @@ export function ChartWorkspace({
           />
           <FreeReplayPanel
             replayState={replayState}
+            visibleCandleTimeMs={cfdSetup ? revealedCandles.at(-1)?.timestampMs : undefined}
             activeSymbol={activeSymbol}
             activeTimeframe={activeTimeframe}
             onStartReplay={handleStartReplay}
@@ -1204,10 +1263,7 @@ export function ChartWorkspace({
                 timestampMs={loading ? null : replayState.status === 'idle'
                   ? hoveredCandle?.timestampMs ?? lastPositionTimeMsRef.current ?? candles[candles.length - 1]?.timestampMs ?? null
                   : replayState.cursorTimeMs}
-                onJump={(bookmark) => {
-                  setActiveTimeframe(bookmark.timeframe);
-                  handleStartReplay(bookmark.symbol, bookmark.timestampMs, bookmark.timeframe);
-                }} />
+                onJump={(bookmark) => handleStartReplay(bookmark.symbol, bookmark.timestampMs, bookmark.timeframe)} />
               <div className="review-toolbar-display-options">
                 {isCfd && <button type="button" className={`ui-btn ${showBarCount ? 'ui-btn-active' : ''}`}
                   aria-pressed={showBarCount} disabled={!daySession}
@@ -1249,6 +1305,14 @@ export function ChartWorkspace({
         readout={readoutInfo}
         showVolume={!isCfd}
       />
+
+      {(cfdSetupWarning || (cfdSetup && setupEntryStatus === 'missing')) && (
+        <div className="review-banner-warning" role="status">
+          <AlertCircle size={14} />
+          <span>{[cfdSetupWarning, cfdSetup && setupEntryStatus === 'missing'
+            ? '入场时间没有对应的已收盘 Gate CFD K 线，当前仅显示入场前可用行情。' : null].filter(Boolean).join(' ')}</span>
+        </div>
+      )}
 
       {offlineWarning && (
         <div className="review-banner-warning">
@@ -1383,6 +1447,7 @@ export function ChartWorkspace({
           onLoadLater={replayState.status === 'idle' ? handleLoadLater : undefined}
           isLoadingLater={isLoadingLater}
           drawings={drawings}
+          referenceDrawings={hideAllDrawings ? undefined : setupDrawings}
           activeDrawingTool={drawingReady ? activeTool : 'select'}
           selectedDrawingId={selectedDrawingId}
           magnetEnabled={magnetEnabled}

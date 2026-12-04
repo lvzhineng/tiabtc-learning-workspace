@@ -55,6 +55,7 @@ CREATE TABLE IF NOT EXISTS cfd_cache_ranges (
     start_timestamp INTEGER NOT NULL,
     end_timestamp INTEGER NOT NULL,
     fetched_at REAL NOT NULL,
+    cache_version INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (symbol, interval, start_timestamp, end_timestamp)
 );
 CREATE TABLE IF NOT EXISTS cfd_drawings (

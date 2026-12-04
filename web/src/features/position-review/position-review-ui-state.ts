@@ -55,14 +55,11 @@ export function loadPositionReviewUiState(): PositionReviewUiState {
   const tagFilter = storedString(stored.tagFilter, 'all', undefined, 32);
   return {
     search: storedString(stored.search, ''),
-    dateRange: storedString(stored.dateRange, 'all', [
-      'all',
-      '1d',
-      '3d',
+    dateRange: storedString(
+      stored.dateRange === 'all' && stored.dateRangeVersion !== 2 ? undefined : stored.dateRange,
       '7d',
-      '30d',
-      '90d',
-    ]) as DateRangeFilter,
+      ['all', '1d', '3d', '7d', '30d', '90d'],
+    ) as DateRangeFilter,
     symbolFilter: storedString(stored.symbolFilter, 'all', undefined, 40),
     venueFilter: storedString(stored.venueFilter, 'all', [
       'all',

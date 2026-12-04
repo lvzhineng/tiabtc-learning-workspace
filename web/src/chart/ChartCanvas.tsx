@@ -72,6 +72,7 @@ interface ChartCanvasProps {
 
   isLoadingLater?: boolean;
   drawings?: DrawingToolState[];
+  referenceDrawings?: DrawingToolState[];
   activeDrawingTool?: ActiveToolType;
   selectedDrawingId?: string | null;
   magnetEnabled?: boolean;
@@ -204,6 +205,7 @@ export const ChartCanvas = memo(function ChartCanvas({
   onLoadLater,
   isLoadingLater = false,
   drawings = [],
+  referenceDrawings,
   activeDrawingTool = 'select',
   selectedDrawingId = null,
   magnetEnabled = false,
@@ -231,6 +233,11 @@ export const ChartCanvas = memo(function ChartCanvas({
   const chartRef = useRef<IChartApi | null>(null);
   const fixedPriceRangeRef = useRef(fixedPriceRange);
   fixedPriceRangeRef.current = fixedPriceRange;
+  const referencePrices = referenceDrawings?.map((drawing) => drawing.points[0].price) ?? [];
+  const referenceMin = referencePrices.length ? Math.min(...referencePrices) : undefined;
+  const referenceMax = referencePrices.length ? Math.max(...referencePrices) : undefined;
+  const referencePriceRangeRef = useRef({ min: referenceMin, max: referenceMax });
+  referencePriceRangeRef.current = { min: referenceMin, max: referenceMax };
   const seriesRef = useRef<ISeriesApi<'Candlestick'> | null>(null);
   const volumeSeriesRef = useRef<ISeriesApi<'Histogram'> | null>(null);
   const trajectorySeriesRef = useRef<ISeriesApi<'Line'> | null>(null);
@@ -405,8 +412,16 @@ export const ChartCanvas = memo(function ChartCanvas({
     });
 
     const series = chart.addCandlestickSeries({
-      autoscaleInfoProvider: (base: () => AutoscaleInfo | null) => fixedPriceRangeRef.current
-        ? { priceRange: fixedPriceRangeRef.current } : base(),
+      autoscaleInfoProvider: (base: () => AutoscaleInfo | null) => {
+        if (fixedPriceRangeRef.current) return { priceRange: fixedPriceRangeRef.current };
+        const info = base();
+        const { min, max } = referencePriceRangeRef.current;
+        if (!info?.priceRange || min === undefined || max === undefined) return info;
+        return { ...info, priceRange: {
+          minValue: Math.min(info.priceRange.minValue, min),
+          maxValue: Math.max(info.priceRange.maxValue, max),
+        } };
+      },
       upColor: '#089981',
       downColor: '#f23645',
       borderUpColor: '#089981',
@@ -702,7 +717,7 @@ export const ChartCanvas = memo(function ChartCanvas({
     // Refresh the provider when a new session arrives. Do not turn autoScale
     // back on during playback, so manual price-axis adjustments remain intact.
     seriesRef.current?.applyOptions({});
-  }, [fixedPriceRange?.minValue, fixedPriceRange?.maxValue]);
+  }, [fixedPriceRange?.minValue, fixedPriceRange?.maxValue, referenceMin, referenceMax]);
 
   // Child EMA effects can prepend timestamps before this component's passive
   // data effect. Capture the old candle viewport before either series changes,
@@ -1113,6 +1128,7 @@ export const ChartCanvas = memo(function ChartCanvas({
             series={seriesRef.current}
             candles={candles}
             drawings={drawings}
+            referenceDrawings={referenceDrawings}
             activeTool={activeDrawingTool}
             selectedDrawingId={selectedDrawingId}
             magnetEnabled={magnetEnabled}

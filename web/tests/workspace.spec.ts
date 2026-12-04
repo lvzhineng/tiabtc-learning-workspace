@@ -1,5 +1,7 @@
 import { test, expect, type Page } from '@playwright/test';
 import { readFile, writeFile } from 'node:fs/promises';
+import type { ReviewSession } from '../src/api/review-session-api';
+import type { PersistedDrawing } from '../src/domain/drawing';
 
 const base = Date.UTC(2024, 0, 1);
 const intervals: Record<string, number> = { '1': 60_000, '5': 300_000, '15': 900_000, '60': 3_600_000, '240': 14_400_000, D: 86_400_000, W: 604_800_000 };
@@ -33,7 +35,9 @@ async function mockApi(page: Page, requests: string[] = []) {
     if (!path.startsWith('/api/')) { await route.continue(); return; }
     requests.push(path);
     let response: unknown;
-    if (path === '/api/symbols' || path === '/api/cfd/symbols') response = { symbols: [{ symbol: path.includes('cfd') ? 'XAUUSD' : 'BTCUSDT', name: 'fixture' }] };
+    if (path === '/api/symbols' || path === '/api/cfd/symbols') response = {
+      symbols: (path.includes('cfd') ? ['XAUUSD', 'EURJPY', 'NAS100'] : ['BTCUSDT']).map((symbol) => ({ symbol, name: symbol })),
+    };
     else if (path === '/api/chart/config') response = { offlineMode: false };
     else if (path === '/api/paper-trades') response = { trades: [] };
     else if (path === '/api/state') response = { records: {} };
@@ -127,6 +131,125 @@ test('ArrowRight starts replay, bookmarks restore in their market and CFD has no
   expect(requests).not.toContain('/api/paper-trades');
   await page.keyboard.press('ArrowRight');
   await expect(page.getByText('自由复盘', { exact: true })).toBeVisible();
+});
+
+test('Gate CFD approval links pause at the entry bar, keep levels read-only and reset on navigation', async ({ page }) => {
+  await mockApi(page);
+  let catalogReady = false;
+  await page.route('**/api/cfd/symbols', async (route) => {
+    // Simulate initial directory registration on a backend with no local snapshot.
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    catalogReady = true;
+    await route.fulfill({ json: { symbols: [{ symbol: 'XAUUSD' }, { symbol: 'EURJPY' }, { symbol: 'NAS100' }] } });
+  });
+  const relevantRequests: string[] = [];
+  page.on('request', (request) => {
+    const path = new URL(request.url()).pathname;
+    if (path.endsWith('/drawings') || path === '/api/review-sessions') relevantRequests.push(`${request.method()} ${path}`);
+    if (request.url().includes('symbol=EURJPY') && (path.endsWith('/candles') || path.endsWith('/drawings'))) {
+      expect(catalogReady).toBe(true);
+    }
+  });
+  await page.addInitScript(() => localStorage.setItem('tiabtc-review-session-cfd-v1', JSON.stringify({ id: 'previous-archive' })));
+  const entryLink = '/?tab=cfd&symbol=EURJPY&t=2026-11-23T06:25:00%2B08:00&side=short&entry=173.84&sl=174.11407142857144&tp=173.735&id=01';
+  const controls = page.locator('.free-replay-controls');
+  const chartReadout = page.locator('.chart-readout-bar');
+  const labels = page.locator('.chart-drawing-overlay text');
+  await page.goto(entryLink);
+  await expect(page.getByRole('button', { name: '全球市场品种' })).toContainText('EURJPY');
+  await expect(page.getByRole('button', { name: '5m', exact: true })).toHaveClass('active');
+  await expect(controls).toContainText('当前 K 线: 2026-11-23 06:25');
+  await expect(chartReadout).toContainText('2026-11-23 06:25');
+  await expect(labels).toHaveText(['入场', '止损', '止盈 2R']);
+  await expect(labels.first().locator('..')).toHaveAttribute('pointer-events', 'none');
+  await page.keyboard.press('ArrowRight');
+  await expect(controls).toContainText('当前 K 线: 2026-11-23 06:30');
+  await page.reload();
+  await expect(controls).toContainText('当前 K 线: 2026-11-23 06:25');
+  await page.getByRole('button', { name: '全球市场', exact: true }).click();
+  expect(new URL(page.url()).searchParams.get('id')).toBe('01');
+  await page.getByRole('button', { name: '行情复盘', exact: true }).click();
+  expect(new URL(page.url()).search).toBe('?tab=review');
+  await page.getByRole('button', { name: '全球市场', exact: true }).click();
+  await expect(controls).toContainText('当前 K 线: 2026-11-23 06:25');
+  await page.goto(`/?tab=cfd&symbol=NAS100&interval=15&t=${base}&swing=110&id=02`);
+  await expect(page.getByRole('button', { name: '15m', exact: true }).last()).toHaveClass('active');
+  await expect(labels).toHaveText(['波段目标']);
+  await page.getByRole('button', { name: '1h', exact: true }).click();
+  await expect(labels).toHaveCount(0);
+  await expect(page).toHaveURL(/\?tab=cfd$/);
+  await page.goto(entryLink);
+  await expect(labels).toHaveCount(3);
+  await page.getByRole('button', { name: '全球市场品种' }).click();
+  await page.getByRole('searchbox', { name: '搜索全球市场品种' }).fill('NAS100');
+  await page.locator('[data-cfd-symbol-option]').filter({ hasText: 'NAS100' }).click();
+  await expect(page.getByRole('button', { name: '全球市场品种' })).toContainText('NAS100');
+  await expect(labels).toHaveCount(0);
+  await expect(page).toHaveURL(/\?tab=cfd$/);
+  expect(relevantRequests.every((request) => request.startsWith('GET '))).toBe(true);
+});
+
+test('CFD approval errors stay in Global Markets and video links keep their own context', async ({ page }) => {
+  await mockApi(page);
+  await page.goto('/?tab=cfd');
+  await expect(page.getByRole('button', { name: '全球市场品种' })).toContainText('XAUUSD');
+  await expect(page.getByRole('button', { name: '1h', exact: true })).toHaveClass('active');
+  await page.goto('/?tab=cfd&symbol=EURJPY&t=invalid');
+  await expect(page.getByText(/策略审批链接的入场时间无效/)).toBeVisible();
+  await page.goto(`/?tab=cfd&symbol=UNKNOWN&t=${base}`);
+  await expect(page.getByText(/Gate CFD 品种目录中没有 UNKNOWN/)).toBeVisible();
+  await expect(page.getByRole('button', { name: '全球市场品种' })).toContainText('XAUUSD');
+  await page.goto(`/?tab=review&symbol=BTCUSDT&videoId=one&videoTitle=fixture&anchorTimeMs=${base}&t=${base}`);
+  await expect(page.getByText(/正在复盘视频: fixture/)).toBeVisible();
+  expect(new URL(page.url()).searchParams.has('t')).toBe(false);
+  await page.getByRole('button', { name: '全球市场', exact: true }).click();
+  await expect(page).toHaveURL(/\?tab=cfd$/);
+});
+
+test('explicitly saving a CFD approval creates an independent archive with the temporary levels', async ({ page }) => {
+  await mockApi(page);
+  let archive: ReviewSession | null = null;
+  let drawings: PersistedDrawing[] = [];
+  const archivePosts: string[] = [];
+  await page.route(/\/api\/review-sessions(?:\/[^?]*)?(?:\?.*)?$/, async (route) => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname;
+    if (request.method() === 'POST') {
+      const draft = request.postDataJSON();
+      drawings = draft.drawings;
+      archive = { id: 'approval-archive', title: draft.title, market: draft.market, symbol: draft.state.symbol,
+        state: draft.state, drawingCount: drawings.length, createdAt: '', updatedAt: '' };
+      archivePosts.push(path);
+      await route.fulfill({ status: 201, json: archive });
+    } else if (path.endsWith('/drawings')) {
+      await route.fulfill({ json: { drawings } });
+    } else if (path.endsWith('/approval-archive')) {
+      await route.fulfill({ json: archive });
+    } else {
+      await route.fulfill({ json: { sessions: [] } });
+    }
+  });
+  const publicDrawingWrites: string[] = [];
+  page.on('request', (request) => {
+    if (request.method() !== 'GET' && new URL(request.url()).pathname === '/api/cfd/drawings') publicDrawingWrites.push(request.method());
+  });
+  await page.goto(`/?tab=cfd&symbol=XAUUSD&t=${base}&entry=100&sl=99&tp=102`);
+  const labels = page.locator('.chart-drawing-overlay text');
+  await expect(labels).toHaveText(['入场', '止损', '止盈 2R']);
+  expect(archivePosts).toHaveLength(0);
+  await page.getByText('复盘档案', { exact: true }).click();
+  await page.getByRole('button', { name: '保存本次复盘' }).click();
+  await expect(page.getByRole('button', { name: '新建复盘' })).toBeVisible();
+  await expect(page).toHaveURL(/\?tab=cfd$/);
+  expect(archivePosts).toEqual(['/api/review-sessions']);
+  expect(archive).toMatchObject({ market: 'cfd', state: { symbol: 'XAUUSD', timeframe: '5', replay: {
+    startTimeMs: base - 6 * 3_600_000, cursorTimeMs: base + intervals['5'], speed: 1,
+  } } });
+  expect(drawings.filter((drawing) => drawing.toolType === 'HorizontalLine').map((drawing) => drawing.options.text))
+    .toEqual(['入场', '止损', '止盈 2R']);
+  await page.reload();
+  await expect(labels).toHaveText(['入场', '止损', '止盈 2R']);
+  expect(publicDrawingWrites).toHaveLength(0);
 });
 
 test('pending review filter persists; exports saved notes and drawing scopes survive timeframe changes', async ({ page }) => {

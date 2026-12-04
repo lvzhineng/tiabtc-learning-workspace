@@ -42,11 +42,15 @@ def read_positions(connection):
             )
             fills.extend(_fill_from_row(row) for row in fill_rows)
         with measure_operation("position-review.assign-fills") as assignment:
-            grouped = assign_fills_to_positions(positions, fills)
+            calibration_samples = {}
+            grouped = assign_fills_to_positions(positions, fills, calibration_samples=calibration_samples)
             grouped.update(read_exness_fills(connection, positions))
             assignment.update(positionCount=len(positions), fillCount=len(fills))
         for position in positions:
-            position["fills"] = grouped.get((position["venue"], position["positionId"]), [])
+            key = (position["venue"], position["positionId"])
+            position["fills"] = grouped.get(key, [])
+            if key in calibration_samples:
+                position["calibrationSamples"] = calibration_samples[key]
         metrics.update(positionCount=len(positions), fillCount=len(fills), scopeCount=len(scopes))
         return positions
 
