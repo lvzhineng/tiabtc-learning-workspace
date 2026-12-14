@@ -1,21 +1,7 @@
 import type { TradingSession } from '@/chart/trading-sessions';
 import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import {
-  createChart,
-  ColorType,
-  PriceScaleMode,
-  CrosshairMode,
-  LineStyle,
-  type IChartApi,
-  type AutoscaleInfo,
-  type ISeriesApi,
-  type CandlestickData,
-  type HistogramData,
-  type LogicalRange,
-  type SeriesMarker,
-  type UTCTimestamp,
-  type Time,
-} from 'lightweight-charts';
+import { ChartView, toBar, type LogicalRange } from './chart-view';
+import type { SystemMarker } from './system-marker';
 import type { Candlestick } from '@/domain/candle';
 import type { ReviewTimeframe } from '@/domain/timeframe';
 import { TIMEFRAME_SECONDS_MAP } from '@/domain/timeframe';
@@ -23,29 +9,25 @@ import {
   shouldLoadEarlierByLogicalRange,
   shouldLoadLaterByLogicalRange,
 } from './chart-autoload';
-import {
-  formatChartTickTime,
-  formatChartTime,
-  coordinateToChartTimestampMs,
-  timestampMsToUtcTimestamp,
-  utcTimestampToTimestampMs,
-} from './chart-time';
+import { coordinateToChartTimestampMs } from './chart-time';
 import type {
-  ActiveToolType,
   DrawingToolState,
 } from '@/features/drawings/drawing-types';
-import { ChartDrawingOverlay } from '@/features/drawings/ChartDrawingOverlay';
+import { TradePlanOverlay, type ChartEntryMarker } from '@/features/drawings/ChartDrawingOverlay';
 import { UsSessionBandsOverlay } from '@/chart/UsSessionBandsOverlay';
 import { CandleCountdownOverlay } from '@/chart/CandleCountdownOverlay';
-import { candlePriceFormat, formatPrice } from './chart-price';
-import { preserveCandleViewport } from './candle-retention';
-import { TradePricePrimitive, type TradePricePoint } from './TradePricePrimitive';
-import { EmaIndicators } from './EmaIndicators';
+import { candlePriceFormat } from './chart-price';
+import { lowerBoundCandle, preserveCandleViewport } from './candle-retention';
+import type { TradePricePoint } from './TradePricePrimitive';
+import { createPortal } from 'react-dom';
+import { useNativeDrawings } from './native-drawings';
+import type { DrawingWorkspace } from '@/features/review-workspace/useDrawingWorkspace';
 import type { IndicatorScope } from './ema-preferences';
 import { BarCountOverlay } from './BarCountOverlay';
-import { PreviousDayRangePrimitive } from './PreviousDayRangePrimitive';
+import { previousDayLevels } from './PreviousDayRangePrimitive';
 
 interface ChartCanvasProps {
+  toolbarActions?: React.ReactNode;
   candles: Candlestick[];
   symbol: string;
   pricePrecision?: number;
@@ -58,7 +40,7 @@ interface ChartCanvasProps {
   focusRevision?: number;
   focusAnchorRatio?: number;
   initialVisibleSpan?: number;
-  systemMarkers?: SeriesMarker<UTCTimestamp>[];
+  systemMarkers?: SystemMarker[];
   tradePricePoints?: TradePricePoint[];
   onCrosshairMove?: (candle: Candlestick | null) => void;
   onDoubleClickTime?: (timestampMs: number) => void;
@@ -71,31 +53,19 @@ interface ChartCanvasProps {
   onLoadLater?: () => void;
 
   isLoadingLater?: boolean;
-  drawings?: DrawingToolState[];
+  drawingWorkspace?: DrawingWorkspace;
   referenceDrawings?: DrawingToolState[];
-  activeDrawingTool?: ActiveToolType;
-  selectedDrawingId?: string | null;
-  magnetEnabled?: boolean;
-  drawingVideoId?: string;
-  onSelectDrawing?: (id: string | null) => void;
-  onSaveDrawing?: (drawing: DrawingToolState) => void | Promise<void>;
-  onDeleteDrawing?: (id: string) => void;
-  onToggleLockDrawing?: (id: string) => void;
-  onDrawingComplete?: () => void;
+  entryMarker?: ChartEntryMarker;
   showVolume?: boolean;
   /** Reference Asia/Europe/US equity sessions with automatic DST. */
   sessionBands?: TradingSession[];
   /** Warm vertical bands for the weekend in America/New_York. */
   showWeekendBands?: boolean;
   /** Optional connecting line series for position fills trajectory. */
-  trajectoryPoints?: { time: UTCTimestamp; value: number }[] | null;
+  trajectoryPoints?: { time: number; value: number }[] | null;
   /** Replay-time duration remaining until the current candle closes. */
   candleCountdownMs?: number | null;
   indicatorScope?: IndicatorScope;
-  emaReady?: boolean;
-  emaLoading?: boolean;
-  emaWarning?: string | null;
-  emaWarmupCandles?: Candlestick[];
   barCountSession?: { fromMs: number; toMs: number };
   /** Known-history bounds only; callers must exclude unrevealed replay bars. */
   fixedPriceRange?: { minValue: number; maxValue: number };
@@ -148,7 +118,6 @@ function candlesEqual(
 }
 /** Place the focus bar near 80% of the viewport, leaving ~20% room on the right. */
 const FOCUS_VIEWPORT_RATIO = 0.8;
-const PRICE_SCALE_MIN_WIDTH = 96;
 const EDGE_LOAD_DEBOUNCE_MS = 100;
 const CROSSHAIR_NOTIFY_INTERVAL_MS = 32;
 const MAX_INCREMENTAL_APPEND_BARS = 8;
@@ -171,18 +140,8 @@ function logicalRangeForFocus(
   };
 }
 
-function chartThemeColors(themeMode: 'dark' | 'light') {
-  const isLight = themeMode === 'light';
-  return {
-    background: isLight ? '#ffffff' : '#0c0f14',
-    text: isLight ? '#475569' : '#8b92a8',
-    grid: isLight ? '#e4e9f2' : '#1c2230',
-    border: isLight ? '#d5dbe8' : '#2a3142',
-    crosshair: '#8b92a8',
-  };
-}
-
 export const ChartCanvas = memo(function ChartCanvas({
+  toolbarActions,
   candles,
   symbol,
   pricePrecision,
@@ -195,7 +154,7 @@ export const ChartCanvas = memo(function ChartCanvas({
   focusRevision = 0,
   focusAnchorRatio = FOCUS_VIEWPORT_RATIO,
   initialVisibleSpan = 120,
-  systemMarkers = [],
+  systemMarkers,
   tradePricePoints,
   onCrosshairMove,
   onDoubleClickTime,
@@ -204,68 +163,41 @@ export const ChartCanvas = memo(function ChartCanvas({
   isLoadingEarlier = false,
   onLoadLater,
   isLoadingLater = false,
-  drawings = [],
+  drawingWorkspace,
   referenceDrawings,
-  activeDrawingTool = 'select',
-  selectedDrawingId = null,
-  magnetEnabled = false,
-  drawingVideoId = '__global__',
-  onSelectDrawing = () => {},
-  onSaveDrawing = () => {},
-  onDeleteDrawing,
-  onToggleLockDrawing,
-  onDrawingComplete = () => {},
+  entryMarker,
   showVolume = false,
   sessionBands = [],
   showWeekendBands = false,
   trajectoryPoints = null,
   candleCountdownMs = null,
   indicatorScope = 'perpetual',
-  emaReady = true,
-  emaLoading = false,
-  emaWarning,
-  emaWarmupCandles,
   barCountSession,
   fixedPriceRange,
   previousDayCandles,
 }: ChartCanvasProps) {
   const containerRef = useRef<HTMLDivElement>(null);
-  const chartRef = useRef<IChartApi | null>(null);
-  const fixedPriceRangeRef = useRef(fixedPriceRange);
-  fixedPriceRangeRef.current = fixedPriceRange;
+  const chartRef = useRef<ChartView | null>(null);
   const referencePrices = referenceDrawings?.map((drawing) => drawing.points[0].price) ?? [];
   const referenceMin = referencePrices.length ? Math.min(...referencePrices) : undefined;
   const referenceMax = referencePrices.length ? Math.max(...referencePrices) : undefined;
-  const referencePriceRangeRef = useRef({ min: referenceMin, max: referenceMax });
-  referencePriceRangeRef.current = { min: referenceMin, max: referenceMax };
-  const seriesRef = useRef<ISeriesApi<'Candlestick'> | null>(null);
-  const volumeSeriesRef = useRef<ISeriesApi<'Histogram'> | null>(null);
-  const trajectorySeriesRef = useRef<ISeriesApi<'Line'> | null>(null);
-  const tradePricePrimitiveRef = useRef<TradePricePrimitive | null>(null);
-  const previousDayRangeRef = useRef<PreviousDayRangePrimitive | null>(null);
   const prevBarsCountRef = useRef<number>(0);
   const prevFirstTimestampRef = useRef<number | null>(null);
   const prevLastTimestampRef = useRef<number | null>(null);
   const prevCandlesRef = useRef<Candlestick[]>([]);
   const prevSeriesKeyRef = useRef<string>('');
   const pendingViewportResetRef = useRef(false);
+  const switchViewRef = useRef<{ time: number; ratio: number; span: number } | null>(null);
   const rangeBeforeDataUpdateRef = useRef<LogicalRange | null>(null);
-  const pendingVisibleRangeRef = useRef<LogicalRange | null>(null);
-  const visibleRangeFrameRef = useRef<number | null>(null);
   const lastVisibleSpanRef = useRef(clampVisibleSpan(initialVisibleSpan));
-  const suppressVisibleRangeEventsRef = useRef(false);
-  const suppressBoundaryLoadEventsRef = useRef(false);
   const isFetchingEarlierRef = useRef<boolean>(isLoadingEarlier);
   const isFetchingLaterRef = useRef<boolean>(isLoadingLater);
   const candlesRef = useRef<Candlestick[]>(candles);
   const onCrosshairMoveRef = useRef(onCrosshairMove);
   const onLoadEarlierRef = useRef(onLoadEarlier);
   const onLoadLaterRef = useRef(onLoadLater);
-  const onSelectDrawingRef = useRef(onSelectDrawing);
   const onDoubleClickTimeRef = useRef(onDoubleClickTime);
   const onViewportAnchorChangeRef = useRef(onViewportAnchorChange);
-  const activeDrawingToolRef = useRef(activeDrawingTool);
-  const selectedDrawingIdRef = useRef(selectedDrawingId);
   const intervalRef = useRef(interval);
   const lastAppliedFocusKeyRef = useRef<string | null>(null);
   const lastNotifiedViewportAnchorRef = useRef<number | null>(null);
@@ -273,27 +205,13 @@ export const ChartCanvas = memo(function ChartCanvas({
   const focusTimeMsRef = useRef(focusTimeMs);
   const focusRangeMsRef = useRef(focusRangeMs);
   const [chartReady, setChartReady] = useState(false);
-
-  const setProgrammaticVisibleLogicalRange = (
-    chart: IChartApi,
-    logicalRange: { from: number; to: number }
-  ) => {
-    // LWC applies this range on its next animation frame. A cached candle
-    // response can render sooner; retain the requested range as the viewport
-    // until then instead of reading the old coordinates back from the chart.
-    pendingVisibleRangeRef.current = logicalRange as LogicalRange;
-    if (visibleRangeFrameRef.current !== null) window.cancelAnimationFrame(visibleRangeFrameRef.current);
-    suppressBoundaryLoadEventsRef.current = true;
-    try {
-      chart.timeScale().setVisibleLogicalRange(logicalRange as LogicalRange);
-    } finally {
-      suppressBoundaryLoadEventsRef.current = false;
-    }
-    visibleRangeFrameRef.current = window.requestAnimationFrame(() => {
-      pendingVisibleRangeRef.current = null;
-      visibleRangeFrameRef.current = null;
-    });
-  };
+  useNativeDrawings(chartReady ? chartRef.current?.engine : undefined, drawingWorkspace, symbol, interval);
+  useEffect(() => {
+    if (!chartReady || !chartRef.current) return;
+    const enabled = drawingWorkspace?.ready ?? true;
+    chartRef.current.widget.setFeatures({ sidebar: enabled, 'menu.chart.drawings': enabled });
+    chartRef.current.engine.setFeatures({ drawings: enabled });
+  }, [chartReady, drawingWorkspace?.ready]);
 
   useEffect(() => {
     isFetchingEarlierRef.current = isLoadingEarlier;
@@ -323,21 +241,12 @@ export const ChartCanvas = memo(function ChartCanvas({
   }, [onLoadLater]);
 
   useEffect(() => {
-    onSelectDrawingRef.current = onSelectDrawing;
-  }, [onSelectDrawing]);
-
-  useEffect(() => {
     onDoubleClickTimeRef.current = onDoubleClickTime;
   }, [onDoubleClickTime]);
 
   useEffect(() => {
     onViewportAnchorChangeRef.current = onViewportAnchorChange;
   }, [onViewportAnchorChange]);
-
-  useEffect(() => {
-    activeDrawingToolRef.current = activeDrawingTool;
-    selectedDrawingIdRef.current = selectedDrawingId;
-  }, [activeDrawingTool, selectedDrawingId]);
 
   useEffect(() => {
     intervalRef.current = interval;
@@ -348,134 +257,10 @@ export const ChartCanvas = memo(function ChartCanvas({
     const container = containerRef.current;
     if (!container) return;
 
-    const theme = chartThemeColors(themeMode);
-    const chart = createChart(container, {
-      width: container.clientWidth,
-      height: container.clientHeight,
-      layout: {
-        background: {
-          type: ColorType.Solid,
-          color: theme.background,
-        },
-        textColor: theme.text,
-      },
-      localization: {
-        locale: 'zh-CN',
-        timeFormatter: (time: Time) =>
-          formatChartTime(
-            utcTimestampToTimestampMs(time),
-            intervalRef.current
-          ),
-      },
-      grid: {
-        vertLines: { visible: false },
-        horzLines: { visible: false },
-      },
-      crosshair: {
-        mode: CrosshairMode.Normal,
-        vertLine: {
-          color: theme.crosshair,
-          width: 1,
-          style: 3, // dashed
-        },
-        horzLine: {
-          color: theme.crosshair,
-          width: 1,
-          style: 3,
-        },
-      },
-      rightPriceScale: {
-        borderColor: theme.border,
-        mode: isLogScale ? PriceScaleMode.Logarithmic : PriceScaleMode.Normal,
-        autoScale: true,
-        minimumWidth: PRICE_SCALE_MIN_WIDTH,
-      },
-      timeScale: {
-        borderColor: theme.border,
-        timeVisible: true,
-        secondsVisible: false,
-        tickMarkFormatter: (time: Time) =>
-          formatChartTickTime(
-            utcTimestampToTimestampMs(time),
-            intervalRef.current
-          ),
-        // Padding is controlled by logicalRangeForFocus (~20% right of the
-        // focus/live tip). A fixed rightOffset would push the 80% anchor left.
-        rightOffset: 0,
-        barSpacing: 6,
-        shiftVisibleRangeOnNewBar: false,
-      },
-      kineticScroll: {
-        mouse: false,
-        touch: false,
-      },
-    });
-
-    const series = chart.addCandlestickSeries({
-      autoscaleInfoProvider: (base: () => AutoscaleInfo | null) => {
-        if (fixedPriceRangeRef.current) return { priceRange: fixedPriceRangeRef.current };
-        const info = base();
-        const { min, max } = referencePriceRangeRef.current;
-        if (!info?.priceRange || min === undefined || max === undefined) return info;
-        return { ...info, priceRange: {
-          minValue: Math.min(info.priceRange.minValue, min),
-          maxValue: Math.max(info.priceRange.maxValue, max),
-        } };
-      },
-      upColor: '#089981',
-      downColor: '#f23645',
-      borderUpColor: '#089981',
-      borderDownColor: '#f23645',
-      wickUpColor: '#089981',
-      wickDownColor: '#f23645',
-      priceFormat: {
-        type: 'custom',
-        minMove: 1e-8,
-        formatter: (price: number) => formatPrice(price),
-      },
-    });
-    const volumeSeries = showVolume
-      ? chart.addHistogramSeries({
-          priceFormat: { type: 'volume' },
-          priceScaleId: 'volume',
-          priceLineVisible: false,
-          lastValueVisible: false,
-        })
-      : null;
-
-    if (volumeSeries) {
-      series.priceScale().applyOptions({
-        scaleMargins: { top: 0.08, bottom: 0.25 },
-      });
-      chart.priceScale('volume').applyOptions({
-        scaleMargins: { top: 0.78, bottom: 0 },
-      });
-    }
-
-    const trajectorySeries = chart.addLineSeries({
-      color: '#3b82f6',
-      lineWidth: 2,
-      lineStyle: LineStyle.Dashed,
-      priceLineVisible: false,
-      lastValueVisible: false,
-      crosshairMarkerVisible: true,
-      priceFormat: {
-        type: 'custom',
-        minMove: 1e-8,
-        formatter: (price: number) => formatPrice(price),
-      },
-    });
-
+    const chart = new ChartView(container, symbol, intervalRef.current, themeMode, indicatorScope, showVolume);
+    const plot = chart.plot;
     chartRef.current = chart;
-    seriesRef.current = series;
-    volumeSeriesRef.current = volumeSeries;
-    trajectorySeriesRef.current = trajectorySeries;
-    const tradePricePrimitive = new TradePricePrimitive();
-    series.attachPrimitive(tradePricePrimitive);
-    tradePricePrimitiveRef.current = tradePricePrimitive;
-    const previousDayRange = new PreviousDayRangePrimitive();
-    series.attachPrimitive(previousDayRange);
-    previousDayRangeRef.current = previousDayRange;
+    prevSeriesKeyRef.current = '';
     setChartReady(true);
 
     let pendingCrosshairCandle: Candlestick | null = null;
@@ -494,28 +279,12 @@ export const ChartCanvas = memo(function ChartCanvas({
       }, CROSSHAIR_NOTIFY_INTERVAL_MS);
     };
 
-    // Crosshair listener
-    chart.subscribeCrosshairMove((param) => {
-      const timeVal = param?.time;
-      if (
-        !param ||
-        !timeVal ||
-        param.point === undefined ||
-        param.point.x < 0 ||
-        param.point.x > container.clientWidth ||
-        param.point.y < 0 ||
-        param.point.y > container.clientHeight
-      ) {
-        scheduleCrosshairNotification(null);
-        return;
-      }
-
-      const timeMs = typeof timeVal === 'number' ? timeVal * 1000 : 0;
-      const found = findNearestCandle(candlesRef.current, timeMs);
-      scheduleCrosshairNotification(
-        found && Math.abs(found.timestampMs - timeMs) < 1000 ? found : null
-      );
+    chart.engine.on('crosshairMove', ({ payload }) => {
+      const time = payload.bar?.time;
+      const found = time == null ? null : findNearestCandle(candlesRef.current, time);
+      scheduleCrosshairNotification(found?.timestampMs === time ? found : null);
     });
+    chart.engine.on('crosshairLeave', () => scheduleCrosshairNotification(null));
 
     let pendingBoundaryRange: LogicalRange | null = null;
     let boundaryLoadTimer: number | null = null;
@@ -555,8 +324,7 @@ export const ChartCanvas = memo(function ChartCanvas({
 
     // Persist the anchor immediately, but wait until pan/zoom settles before
     // starting an edge request so network/data work does not compete with drag.
-    chart.timeScale().subscribeVisibleLogicalRangeChange((logicalRange) => {
-      if (suppressVisibleRangeEventsRef.current) return;
+    chart.onNavigate = (logicalRange, programmed) => {
       if (logicalRange) {
         const visibleSpan = logicalRange.to - logicalRange.from;
         const currentCandles = candlesRef.current;
@@ -591,27 +359,20 @@ export const ChartCanvas = memo(function ChartCanvas({
           }
         }
       }
-      if (!suppressBoundaryLoadEventsRef.current) {
-        scheduleBoundaryLoad(logicalRange);
-      }
-    });
-    chart.subscribeClick(() => onSelectDrawingRef.current(null));
-
+      if (!programmed) scheduleBoundaryLoad(logicalRange);
+    };
     const handleDoubleClick = (event: MouseEvent) => {
-      if (
-        activeDrawingToolRef.current !== 'select' ||
-        selectedDrawingIdRef.current
-      ) {
-        return;
-      }
-
-      const containerBounds = container.getBoundingClientRect();
+      if (chart.engine.getDrawingTool() || chart.engine.getSelectedDrawingId() ||
+          (event.target instanceof Element && event.target.closest('button,input,textarea,select,[contenteditable],.tcw-indicator-legend'))) return;
+      const containerBounds = plot.getBoundingClientRect();
+      const y = event.clientY - containerBounds.top;
+      if (y < 0 || y >= chart.paneSize().height) return;
       const chartCoordinateX = event.clientX - containerBounds.left;
       // The price scale is rendered inside the chart container, but it is not
       // a time-axis surface.  In particular, its double-click auto-scale
       // gesture must not be interpreted as a double-click on the right-side
       // whitespace used for replay positioning.
-      if (chartCoordinateX < 0 || chartCoordinateX >= chart.timeScale().width()) {
+      if (chartCoordinateX < 0 || chartCoordinateX >= chart.width()) {
         return;
       }
 
@@ -633,115 +394,88 @@ export const ChartCanvas = memo(function ChartCanvas({
         onDoubleClickTimeRef.current?.(targetTimeMs);
       }
     };
-    // Run before Lightweight Charts handles its own double-click gesture so
+    // Run before TradeCanvas handles its own double-click gesture so
     // the clicked timestamp is resolved against the user's current viewport.
-    container.addEventListener('dblclick', handleDoubleClick, true);
+    plot.addEventListener('dblclick', handleDoubleClick, true);
+
+    // Consume only the right-click that cancels a pending drawing. Clearing
+    // the native tool drops its unfinished anchors without touching history.
+    const cancelPendingDrawing = (event: MouseEvent) => {
+      if (event.button !== 2 || !chart.engine.getDrawingTool()) return;
+      if (event.target instanceof Element && event.target.closest('input, textarea, [contenteditable]')) return;
+      event.preventDefault();
+      event.stopPropagation();
+      chart.engine.setDrawingTool(null);
+      chart.engine.requestRender();
+    };
+    plot.addEventListener('contextmenu', cancelPendingDrawing, true);
 
     // ResizeObserver
     const resizeObserver = new ResizeObserver((entries) => {
       if (!entries.length || !entries[0].contentRect) return;
       const { width, height } = entries[0].contentRect;
       if (width <= 0 || height <= 0) return;
-      chart.applyOptions({ width, height });
+      chart.engine.resize();
     });
-    resizeObserver.observe(container);
+    resizeObserver.observe(plot);
 
     return () => {
-      container.removeEventListener('dblclick', handleDoubleClick, true);
+      plot.removeEventListener('dblclick', handleDoubleClick, true);
+      plot.removeEventListener('contextmenu', cancelPendingDrawing, true);
       if (boundaryLoadTimer !== null) window.clearTimeout(boundaryLoadTimer);
       if (crosshairNotifyTimer !== null) window.clearTimeout(crosshairNotifyTimer);
-      if (visibleRangeFrameRef.current !== null) window.cancelAnimationFrame(visibleRangeFrameRef.current);
-      visibleRangeFrameRef.current = null;
-      pendingVisibleRangeRef.current = null;
       resizeObserver.disconnect();
       setChartReady(false);
-      chart.remove();
+      chart.destroy();
       chartRef.current = null;
-      seriesRef.current = null;
-      volumeSeriesRef.current = null;
-      trajectorySeriesRef.current = null;
-      tradePricePrimitiveRef.current = null;
-      previousDayRangeRef.current = null;
     };
-  }, []); // Run once on mount
+  }, []);
+
+  useEffect(() => { chartRef.current?.setTheme(themeMode); }, [themeMode]);
+  useEffect(() => { chartRef.current?.widget.setSettings({ logScale: isLogScale, scaleMode: isLogScale ? 'logarithmic' : 'regular' }); }, [isLogScale]);
+  useEffect(() => { chartRef.current?.widget.setSettings({ volumeVisible: showVolume }); }, [showVolume]);
+  useEffect(() => {
+    chartRef.current?.setBounds(fixedPriceRange?.minValue ?? referenceMin, fixedPriceRange?.maxValue ?? referenceMax);
+  }, [fixedPriceRange?.minValue, fixedPriceRange?.maxValue, referenceMin, referenceMax]);
+
+  useLayoutEffect(() => {
+    rangeBeforeDataUpdateRef.current = chartRef.current?.getVisibleLogicalRange() ?? null;
+  }, [candles, focusRevision, focusAnchorRatio, interval, symbol, viewportContextKey]);
 
   useEffect(() => {
-    const series = trajectorySeriesRef.current;
-    if (!series) return;
-    if (trajectoryPoints && trajectoryPoints.length >= 2) {
-      series.setData(trajectoryPoints);
-      series.applyOptions({ visible: true });
-    } else {
-      series.setData([]);
-      series.applyOptions({ visible: false });
-    }
-  }, [trajectoryPoints]);
+    if (pricePrecision !== undefined || candles.length)
+      chartRef.current?.engine.setPriceFormat(candlePriceFormat(candles, pricePrecision).formatter);
+  }, [pricePrecision, pricePrecision === undefined ? candles : null]);
 
-  // Theme update without rebuilding the chart or losing the viewport.
+  // The workspace owns replay. TradeCanvas sees only revealed bars, including
+  // the current partial bar, so native indicators cannot inspect future prices.
   useEffect(() => {
     const chart = chartRef.current;
     if (!chart) return;
 
-    const theme = chartThemeColors(themeMode);
-    chart.applyOptions({
-      layout: {
-        background: {
-          type: ColorType.Solid,
-          color: theme.background,
-        },
-        textColor: theme.text,
-      },
-      grid: {
-        vertLines: { visible: false },
-        horzLines: { visible: false },
-      },
-      rightPriceScale: {
-        borderColor: theme.border,
-      },
-      timeScale: {
-        borderColor: theme.border,
-      },
-    });
-  }, [themeMode]);
-
-  // Price scale mode update
-  useEffect(() => {
-    if (chartRef.current) {
-      chartRef.current.priceScale('right').applyOptions({
-        mode: isLogScale ? PriceScaleMode.Logarithmic : PriceScaleMode.Normal,
-      });
-    }
-  }, [isLogScale]);
-
-  useEffect(() => {
-    // Refresh the provider when a new session arrives. Do not turn autoScale
-    // back on during playback, so manual price-axis adjustments remain intact.
-    seriesRef.current?.applyOptions({});
-  }, [fixedPriceRange?.minValue, fixedPriceRange?.maxValue, referenceMin, referenceMax]);
-
-  // Child EMA effects can prepend timestamps before this component's passive
-  // data effect. Capture the old candle viewport before either series changes,
-  // so the prepend offset is applied exactly once and first-load zoom is stable.
-  useLayoutEffect(() => {
-    rangeBeforeDataUpdateRef.current = pendingVisibleRangeRef.current ?? chartRef.current?.timeScale().getVisibleLogicalRange() ?? null;
-  }, [candles, focusRevision, focusAnchorRatio, interval, symbol, viewportContextKey]);
-
-  // Directory metadata can arrive after candles. Updating precision must not
-  // rebuild data or restore a viewport captured before the user panned.
-  useEffect(() => {
-    if (candles.length) seriesRef.current?.applyOptions({ priceFormat: candlePriceFormat(candles, pricePrecision) });
-  }, [candles, pricePrecision, themeMode, showVolume]);
-
-  // Data update
-  useEffect(() => {
-    const series = seriesRef.current;
-    const volumeSeries = volumeSeriesRef.current;
-    const chart = chartRef.current;
-    if (!series || !chart) return;
-
     const seriesKey = `${symbol}:${interval}:${viewportContextKey}`;
     const isSeriesContextChange = prevSeriesKeyRef.current !== seriesKey;
     if (isSeriesContextChange) {
+      const previous = prevCandlesRef.current;
+      const range = rangeBeforeDataUpdateRef.current;
+      const target = focusTimeMsRef.current;
+      const sameSymbol = prevSeriesKeyRef.current.startsWith(symbol + ':');
+      if (!sameSymbol || focusRangeMsRef.current || target === null) switchViewRef.current = null;
+      else if (range && previous.length && range.to > range.from) {
+        const span = range.to - range.from;
+        let index = findNearestCandleIndex(previous, target);
+        // When inspecting history away from the replay tip, keep the chart
+        // centre in place without changing the actual replay cursor.
+        if (index < range.from || index > range.to) {
+          index = Math.max(0, Math.min(previous.length - 1, Math.round(range.from + span / 2)));
+        }
+        // The replay cursor marks an exclusive close. On a finer timeframe
+        // retain the last revealed instant rather than the older bar's open.
+        const time = index === previous.length - 1
+          ? Math.max(previous[index].timestampMs, target - 1) : previous[index].timestampMs;
+        switchViewRef.current = { time, ratio: (index - range.from) / span, span };
+      }
+      chart.setContext(symbol, interval);
       prevSeriesKeyRef.current = seriesKey;
       lastAppliedFocusKeyRef.current = null;
       prevBarsCountRef.current = 0;
@@ -752,7 +486,7 @@ export const ChartCanvas = memo(function ChartCanvas({
       lastNotifiedViewportSpanRef.current = null;
       // Remember that the next non-empty setData must set a viewport. The first
       // render after a symbol/interval switch often arrives with candles=[], which
-      // would otherwise consume isSeriesContextChange and leave LWC on the left.
+      // would otherwise consume isSeriesContextChange and leave the chart on the left.
       pendingViewportResetRef.current = true;
     }
 
@@ -767,38 +501,39 @@ export const ChartCanvas = memo(function ChartCanvas({
 
     const applyRightAlignedViewport = (barCount: number) => {
       // Live tip: keep the newest bar at the same ~80% anchor as replay focus.
-      setProgrammaticVisibleLogicalRange(
-        chart,
+      chart.setVisibleLogicalRange(
         logicalRangeForFocus(barCount - 1, lastVisibleSpanRef.current)
       );
     };
 
-    const applyFocusTimeViewport = (
-      _barCount: number,
-      targetTimeMs: number
-    ) => {
-      const focusIndex = Math.max(
-        0,
-        findNearestCandleIndex(candles, targetTimeMs)
-      );
+    const applyFocusTimeViewport = (targetTimeMs: number) => {
+      const previous = switchViewRef.current;
+      switchViewRef.current = null;
+      const step = TIMEFRAME_SECONDS_MAP[interval] * 1000;
+      const nextOpen = candles[candles.length - 1].timestampMs + step;
+      if (previous && previous.time >= candles[0].timestampMs &&
+          previous.time < nextOpen + step &&
+          previous.ratio >= 0 && previous.ratio <= 1) {
+        // Use the containing bar, not a later open when switching to a
+        // coarser timeframe. Keep the actual zoom, even past storage limits.
+        // A lower-timeframe request may still be reconstructing the partial
+        // bar. Reserve its slot without ever rendering its future OHLC.
+        const index = previous.time >= nextOpen ? candles.length : lowerBoundCandle(candles, previous.time + 1) - 1;
+        const from = index - previous.span * previous.ratio;
+        chart.setVisibleLogicalRange({ from, to: from + previous.span });
+        return;
+      }
+      const focusIndex = Math.max(0, findNearestCandleIndex(candles, targetTimeMs));
       // Keep the configured anchor even when future candles are masked.
-      setProgrammaticVisibleLogicalRange(
-        chart,
+      chart.setVisibleLogicalRange(
         logicalRangeForFocus(focusIndex, lastVisibleSpanRef.current, focusAnchorRatio)
       );
-      return focusIndex;
     };
 
     rememberVisibleSpan();
 
     if (!candles || candles.length === 0) {
-      suppressVisibleRangeEventsRef.current = true;
-      try {
-        series.setData([]);
-        volumeSeries?.setData([]);
-      } finally {
-        suppressVisibleRangeEventsRef.current = false;
-      }
+      chart.engine.setData([]);
       prevBarsCountRef.current = 0;
       prevFirstTimestampRef.current = null;
       prevLastTimestampRef.current = null;
@@ -826,30 +561,9 @@ export const ChartCanvas = memo(function ChartCanvas({
       appendedCount <= MAX_INCREMENTAL_APPEND_BARS
     ) {
       const visibleRangeBeforeAppend = rangeBeforeDataUpdateRef.current;
-      for (
-        let index = prevBarsCountRef.current;
-        index < candles.length;
-        index += 1
-      ) {
-        const candle = candles[index];
-        series.update({
-          time: timestampMsToUtcTimestamp(candle.timestampMs),
-          open: candle.open,
-          high: candle.high,
-          low: candle.low,
-          close: candle.close,
-        });
-        volumeSeries?.update({
-          time: timestampMsToUtcTimestamp(candle.timestampMs),
-          value: candle.volume,
-          color:
-            candle.close >= candle.open
-              ? 'rgba(8, 153, 129, 0.42)'
-              : 'rgba(242, 54, 69, 0.42)',
-          });
-      }
+      chart.engine.appendBars(candles.slice(prevBarsCountRef.current).map(toBar));
       if (visibleRangeBeforeAppend) {
-        setProgrammaticVisibleLogicalRange(chart, visibleRangeBeforeAppend);
+        chart.setVisibleLogicalRange(visibleRangeBeforeAppend);
       }
       prevBarsCountRef.current = candles.length;
       prevLastTimestampRef.current = lastCandle.timestampMs;
@@ -863,27 +577,12 @@ export const ChartCanvas = memo(function ChartCanvas({
       lastCandle.timestampMs === prevLastTimestampRef.current
     ) {
       if (previousCandles === candles) return;
-      const historicalBarsUnchanged = previousCandles
-        .slice(0, -1)
-        .every((previous, index) => candlesEqual(previous, candles[index]));
+      const historicalBarsUnchanged = previousCandles.every((previous, index) =>
+        index === candles.length - 1 || previous === candles[index] || candlesEqual(previous, candles[index]));
       if (historicalBarsUnchanged) {
         const previousLastCandle = previousCandles[previousCandles.length - 1];
         if (!previousLastCandle || !candlesEqual(previousLastCandle, lastCandle)) {
-          series.update({
-            time: timestampMsToUtcTimestamp(lastCandle.timestampMs),
-            open: lastCandle.open,
-            high: lastCandle.high,
-            low: lastCandle.low,
-            close: lastCandle.close,
-          });
-          volumeSeries?.update({
-            time: timestampMsToUtcTimestamp(lastCandle.timestampMs),
-            value: lastCandle.volume,
-            color:
-              lastCandle.close >= lastCandle.open
-                ? 'rgba(8, 153, 129, 0.42)'
-                : 'rgba(242, 54, 69, 0.42)',
-          });
+          chart.engine.updateLastBar(toBar(lastCandle));
         }
         prevCandlesRef.current = candles;
         return;
@@ -892,39 +591,13 @@ export const ChartCanvas = memo(function ChartCanvas({
 
     // Full replacement is reserved for prepend, rewind, context switches,
     // and data sets that are not a simple forward append.
-    const sortedData: CandlestickData[] = [];
-    const volumeData: HistogramData[] = [];
-    for (const c of candles) {
-      sortedData.push({
-        time: timestampMsToUtcTimestamp(c.timestampMs),
-        open: c.open,
-        high: c.high,
-        low: c.low,
-        close: c.close,
-      });
-      volumeData.push({
-        time: timestampMsToUtcTimestamp(c.timestampMs),
-        value: c.volume,
-        color:
-          c.close >= c.open
-            ? 'rgba(8, 153, 129, 0.42)'
-            : 'rgba(242, 54, 69, 0.42)',
-      });
-    }
-
     const prevLogicalRange = rangeBeforeDataUpdateRef.current;
     const firstTimestamp = firstCandle.timestampMs;
-
-    // Lightweight Charts briefly exposes an auto-fitted range during setData.
-    // It is not a user viewport change and must not trigger edge loading or
-    // overwrite the persisted review location.
-    suppressVisibleRangeEventsRef.current = true;
-    try {
-      series.setData(sortedData);
-      volumeSeries?.setData(volumeData);
-    } finally {
-      suppressVisibleRangeEventsRef.current = false;
-    }
+    const rewind = candles.length < previousCandles.length &&
+      candles.every((bar, index) => bar === previousCandles[index]);
+    const priorBars = rewind ? chart.engine.getData() : null;
+    chart.engine.setData(priorBars?.length === previousCandles.length
+      ? priorBars.slice(0, candles.length) : candles.map(toBar));
 
     const shouldResetViewport =
       pendingViewportResetRef.current || prevBarsCountRef.current === 0;
@@ -937,17 +610,17 @@ export const ChartCanvas = memo(function ChartCanvas({
         // Range focus is applied by the dedicated focus effect once data covers
         // the trade window; avoid a conflicting right-align flash here.
       } else if (pendingFocusTimeMs !== null) {
-        applyFocusTimeViewport(sortedData.length, pendingFocusTimeMs);
+        applyFocusTimeViewport(pendingFocusTimeMs);
         lastAppliedFocusKeyRef.current = `${symbol}:${interval}:${pendingFocusTimeMs}:::${focusRevision}:${focusAnchorRatio}`;
       } else {
-        applyRightAlignedViewport(sortedData.length);
+        applyRightAlignedViewport(candles.length);
       }
     } else if (prevLogicalRange) {
-      setProgrammaticVisibleLogicalRange(chart,
+      chart.setVisibleLogicalRange(
         preserveCandleViewport(previousCandles, candles, prevLogicalRange));
     }
 
-    prevBarsCountRef.current = sortedData.length;
+    prevBarsCountRef.current = candles.length;
     prevFirstTimestampRef.current = firstTimestamp;
     prevLastTimestampRef.current = lastCandle.timestampMs;
     prevCandlesRef.current = candles;
@@ -1001,7 +674,7 @@ export const ChartCanvas = memo(function ChartCanvas({
       const visibleSpan = tradeSpan + padding * 2;
       const tradeCenter = (resolvedFrom + resolvedTo) / 2;
       const frame = window.requestAnimationFrame(() => {
-        setProgrammaticVisibleLogicalRange(chart, {
+        chart.setVisibleLogicalRange({
           from: tradeCenter - visibleSpan / 2,
           to: tradeCenter + visibleSpan / 2,
         });
@@ -1016,7 +689,7 @@ export const ChartCanvas = memo(function ChartCanvas({
       findNearestCandleIndex(candles, resolvedFocusTimeMs)
     );
 
-    const currentRange = pendingVisibleRangeRef.current ?? chart.timeScale().getVisibleLogicalRange();
+    const currentRange = chart.getVisibleLogicalRange();
     if (currentRange) {
       const span = currentRange.to - currentRange.from;
       if (Number.isFinite(span) && span >= 10) {
@@ -1024,8 +697,7 @@ export const ChartCanvas = memo(function ChartCanvas({
       }
     }
     const frame = window.requestAnimationFrame(() => {
-      setProgrammaticVisibleLogicalRange(
-        chart,
+      chart.setVisibleLogicalRange(
         logicalRangeForFocus(focusIndex, lastVisibleSpanRef.current, focusAnchorRatio)
       );
       lastAppliedFocusKeyRef.current = focusKey;
@@ -1041,25 +713,24 @@ export const ChartCanvas = memo(function ChartCanvas({
     symbol,
   ]);
 
-  // System Markers Update
   useEffect(() => {
-    tradePricePrimitiveRef.current?.setPoints(tradePricePoints ?? []);
-  }, [tradePricePoints, chartReady]);
-
-  useEffect(() => {
-    previousDayRangeRef.current?.setCandles(previousDayCandles ?? []);
-  }, [previousDayCandles, chartReady]);
-
-  useEffect(() => {
-    const series = seriesRef.current;
-    if (!series) return;
-    series.setMarkers(systemMarkers);
-  }, [systemMarkers]);
+    const markers = new Map<number, SystemMarker[]>();
+    for (const marker of systemMarkers ?? []) {
+      const group = markers.get(marker.time) ?? [];
+      group.push(marker);
+      markers.set(marker.time, group);
+    }
+    chartRef.current?.setAnnotations({
+      markers, points: tradePricePoints ?? [], trajectory: trajectoryPoints,
+      levels: previousDayLevels(previousDayCandles ?? []),
+    });
+  }, [systemMarkers, tradePricePoints, trajectoryPoints, previousDayCandles]);
 
   return (
     <div
       className="chart-canvas-stack"
       data-indicator-scope={indicatorScope}
+      data-chart-engine="tradecanvas"
       style={{
         width: '100%',
         height: '100%',
@@ -1079,13 +750,16 @@ export const ChartCanvas = memo(function ChartCanvas({
         <div
           ref={containerRef}
           style={{
-            position: 'absolute',
-            inset: 0,
+            position: 'relative',
+            width: '100%',
+            height: '100%',
+            isolation: 'isolate',
           }}
         />
-        {chartReady &&
-          chartRef.current &&
-          (sessionBands.length > 0 || showWeekendBands) && (
+        {chartReady && chartRef.current?.actions && toolbarActions &&
+          createPortal(toolbarActions, chartRef.current.actions)}
+        {chartReady && chartRef.current && createPortal(<>
+          {(sessionBands.length > 0 || showWeekendBands) && (
             <UsSessionBandsOverlay
               chart={chartRef.current}
               candles={candles}
@@ -1095,53 +769,25 @@ export const ChartCanvas = memo(function ChartCanvas({
               showWeekendBands={showWeekendBands}
             />
           )}
-        {chartReady &&
-          chartRef.current &&
-          seriesRef.current &&
-          candleCountdownMs !== null &&
+        {candleCountdownMs !== null &&
           candleCountdownMs > 0 &&
           candles.length > 0 && (
             <CandleCountdownOverlay
               chart={chartRef.current}
-              series={seriesRef.current}
               candle={candles[candles.length - 1]}
               remainingMs={candleCountdownMs}
               themeMode={themeMode}
             />
           )}
-        {chartReady && chartRef.current && (
-          <EmaIndicators key={indicatorScope} chart={chartRef.current} chartOwner={chartRef} candles={candles}
-            scope={indicatorScope} pricePrecision={pricePrecision} ready={emaReady}
-            loading={emaLoading} warning={emaWarning} warmupCandles={emaWarmupCandles}
-            excludeFromAutoscale={Boolean(fixedPriceRange)}
-            contextKey={`${symbol}:${interval}:${viewportContextKey}`} />
-        )}
-        {chartReady && chartRef.current && seriesRef.current && barCountSession && (
-          <BarCountOverlay chart={chartRef.current} series={seriesRef.current} candles={candles}
+        {barCountSession && (
+          <BarCountOverlay chart={chartRef.current} candles={candles}
             interval={interval} sessionStartMs={barCountSession.fromMs} sessionEndMs={barCountSession.toMs}
             every={2} themeMode={themeMode} isLogScale={isLogScale} />
         )}
-        {chartReady && chartRef.current && seriesRef.current && (
-          <ChartDrawingOverlay
-            key={`${drawingVideoId}:${symbol}:${interval}`}
-            chart={chartRef.current}
-            series={seriesRef.current}
-            candles={candles}
-            drawings={drawings}
-            referenceDrawings={referenceDrawings}
-            activeTool={activeDrawingTool}
-            selectedDrawingId={selectedDrawingId}
-            magnetEnabled={magnetEnabled}
-            videoId={drawingVideoId}
-            symbol={symbol}
-            interval={interval}
-            onSelectDrawing={onSelectDrawing}
-            onSaveDrawing={onSaveDrawing}
-            onDeleteDrawing={onDeleteDrawing}
-            onToggleLockDrawing={onToggleLockDrawing}
-            onDrawingComplete={onDrawingComplete}
-          />
-        )}
+        {(referenceDrawings?.length || entryMarker) ? (
+          <TradePlanOverlay chart={chartRef.current} levels={referenceDrawings} entry={entryMarker} />
+        ) : null}
+        </>, chartRef.current.plot)}
       </div>
     </div>
   );

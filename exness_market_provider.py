@@ -89,6 +89,10 @@ class _ApiKeyError(RuntimeError):
         super().__init__("Exness当前未接受API Key（AUTH_INVALID_API_KEY），请检查密钥状态、账户关联及访问限制")
 
 
+class _TransportError(RuntimeError):
+    """A signed read can be retried with a fresh timestamp after an interrupted connection."""
+
+
 class _SessionOpener:
     def __init__(self):
         self.session = requests.Session()
@@ -114,8 +118,16 @@ class _SessionOpener:
                     raise HTTPError(request.full_url, response.status_code, "Exness request failed",
                                     response.headers, io.BytesIO(read_bounded(4096)))
                 yield SimpleNamespace(read=read_bounded)
+        except requests.exceptions.SSLError:
+            raise RuntimeError("Exness HTTPS连接失败，请检查证书、本机时间及代理设置") from None
+        except requests.exceptions.ProxyError:
+            raise _TransportError("Exness行情代理连接失败，请检查代理后重试") from None
+        except requests.Timeout:
+            raise _TransportError("Exness行情请求超时，请稍后重试") from None
+        except (requests.ConnectionError, requests.exceptions.ChunkedEncodingError):
+            raise _TransportError("Exness行情连接中断，请检查网络后重试") from None
         except requests.RequestException:
-            raise URLError("Exness connection failed") from None
+            raise RuntimeError("Exness行情请求失败，请检查网络后重试") from None
 
 
 class ExnessMarketDataProvider:
@@ -150,8 +162,8 @@ class ExnessMarketDataProvider:
             return account if path == account_path else self._signed_get(renewed_base, path, credentials)
 
     def _signed_get(self, base_url, path, credentials):
-        # Only a signed GET rejected for its signature may be rebuilt once,
-        # using the HTTPS server clock. Key/permission errors and 429 never retry.
+        # Rebuild at most once, for an interrupted connection or a verified
+        # clock offset. Requests with the old signature are never replayed.
         for attempt in range(2):
             try:
                 return self._get_once(base_url, path, credentials)
@@ -160,6 +172,9 @@ class ExnessMarketDataProvider:
                     raise
                 with self.request_lock:
                     self.clock_offset_ms = error.clock_offset_ms
+            except _TransportError:
+                if attempt:
+                    raise
 
     def _get_once(self, base_url, path, credentials):
         # One shared lane for discovery, configuration and candles, including
@@ -236,7 +251,7 @@ class ExnessMarketDataProvider:
                     raise RuntimeError("Exness不接受该行情时间范围或周期，历史深度以平台实际支持为准") from None
                 raise RuntimeError(f"Exness行情服务暂不可用（HTTP {error.code}）") from None
             except (URLError, TimeoutError, OSError):
-                raise RuntimeError("Exness行情连接失败，请检查网络后重试") from None
+                raise _TransportError("Exness行情连接失败，请检查网络后重试") from None
             except (ValueError, TypeError):
                 raise RuntimeError("Exness行情响应格式无效") from None
 

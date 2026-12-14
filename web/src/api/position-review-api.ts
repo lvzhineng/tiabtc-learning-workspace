@@ -278,7 +278,8 @@ export async function fetchPositionReviewCandles(
   exitTimeMs: number,
   signal?: AbortSignal,
   venue?: string,
-  exnessMarketKey?: string | null
+  exnessMarketKey?: string | null,
+  retry = false
 ): Promise<PositionCandleBatch> {
   const window = boundedTradeWindowMs(entryTimeMs, exitTimeMs, interval);
   const cacheVenue = positionCandleCacheVenue(symbol, venue, exnessMarketKey);
@@ -291,7 +292,7 @@ export async function fetchPositionReviewCandles(
     200,
     cacheVenue
   );
-  if (cached) {
+  if (cached && (!retry || venue !== 'exness')) {
     return {
       candles: cached.candles,
       warning: window.truncated ? TRUNCATED_WINDOW_HINT : null,
@@ -306,6 +307,7 @@ export async function fetchPositionReviewCandles(
     exit: String(exitTimeMs),
   });
   if (venue) params.set('venue', venue);
+  if (retry && venue === 'exness') params.set('retry', '1');
   return requestPositionCandles(params, symbol, interval, signal, exnessMarketKey);
 }
 
@@ -316,12 +318,15 @@ export async function fetchPositionEarlierCandles(
   limit = 500,
   signal?: AbortSignal,
   venue?: string,
-  exnessMarketKey?: string | null
+  exnessMarketKey?: string | null,
+  retry = false
 ): Promise<PositionCandleBatch> {
   if (venue === 'gate-cfd' || venue === 'exness') {
-    return requestPositionCandles(new URLSearchParams({
+    const params = new URLSearchParams({
       symbol, interval, venue, before: String(beforeMs), limit: String(limit),
-    }), symbol, interval, signal, exnessMarketKey);
+    });
+    if (retry && venue === 'exness') params.set('retry', '1');
+    return requestPositionCandles(params, symbol, interval, signal, exnessMarketKey);
   }
   const intervalMs = TIMEFRAME_SECONDS_MAP[interval] * 1000;
   const exitTimeMs = beforeMs - intervalMs;
@@ -346,12 +351,15 @@ export async function fetchPositionLaterCandles(
   limit = 500,
   signal?: AbortSignal,
   venue?: string,
-  exnessMarketKey?: string | null
+  exnessMarketKey?: string | null,
+  retry = false
 ): Promise<PositionCandleBatch> {
   if (venue === 'gate-cfd' || venue === 'exness') {
-    return requestPositionCandles(new URLSearchParams({
+    const params = new URLSearchParams({
       symbol, interval, venue, after: String(afterMs), limit: String(limit),
-    }), symbol, interval, signal, exnessMarketKey);
+    });
+    if (retry && venue === 'exness') params.set('retry', '1');
+    return requestPositionCandles(params, symbol, interval, signal, exnessMarketKey);
   }
   const intervalMs = TIMEFRAME_SECONDS_MAP[interval] * 1000;
   const entryTimeMs = afterMs + intervalMs;

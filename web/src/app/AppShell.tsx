@@ -16,7 +16,7 @@ import {
 import { ShortcutHelpModal } from '@/ui/feedback/ShortcutHelpModal';
 import { SettingsModal } from '@/app/SettingsModal';
 import { ReviewSessionWorkspace } from '@/features/review-workspace/ReviewSessionWorkspace';
-import { CFD_SETUP_PARAMS, parseCfdSetupLink, readCfdSetupSearch } from '@/features/review-workspace/cfd-setup-link';
+import { TRADE_SETUP_PARAMS, parseTradeSetupLink, readTradeSetupSearch } from '@/features/review-workspace/trade-setup-link';
 import { LearningWorkspace } from '@/features/learning/LearningWorkspace';
 import { BitlangTradeWorkspace } from '@/features/bitlang/BitlangTradeWorkspace';
 import { PositionReviewWorkspace } from '@/features/position-review/PositionReviewWorkspace';
@@ -32,20 +32,23 @@ const VIDEO_REVIEW_PARAMS = ['videoId', 'videoTitle', 'anchorTimeMs'];
 function writeWorkspaceUrl(
   tab: WorkspaceTab,
   videoContext: VideoReviewContext | null,
-  cfdSetupSearch = ''
+  tradeSetupSearch = ''
 ) {
   const url = new URL(window.location.href);
   if (tab === 'learning') url.searchParams.delete('tab');
   else url.searchParams.set('tab', tab);
   url.searchParams.delete('view');
-  for (const key of [...VIDEO_REVIEW_PARAMS, ...CFD_SETUP_PARAMS]) url.searchParams.delete(key);
+  for (const key of [...VIDEO_REVIEW_PARAMS, ...TRADE_SETUP_PARAMS]) url.searchParams.delete(key);
   if (tab === 'review' && videoContext) {
     url.searchParams.set('videoId', videoContext.videoId);
     url.searchParams.set('videoTitle', videoContext.title);
     url.searchParams.set('symbol', videoContext.symbol);
     url.searchParams.set('anchorTimeMs', String(videoContext.anchorTimeMs));
-  } else if (tab === 'cfd') {
-    for (const [key, value] of new URLSearchParams(cfdSetupSearch)) url.searchParams.set(key, value);
+  } else {
+    const setupParams = new URLSearchParams(tradeSetupSearch);
+    if (setupParams.get('tab') === tab) {
+      for (const [key, value] of setupParams) url.searchParams.set(key, value);
+    }
   }
   window.history.replaceState(null, '', url);
 }
@@ -75,6 +78,10 @@ function initialVideoReviewContext(): VideoReviewContext | null {
   return { mode: 'video', videoId, title, symbol, anchorTimeMs };
 }
 
+function initialTradeSetupSearch(): string {
+  return initialVideoReviewContext() ? '' : readTradeSetupSearch(new URLSearchParams(window.location.search));
+}
+
 function initialThemeMode(): ThemeMode {
   try {
     const savedTheme =
@@ -97,9 +104,13 @@ export function AppShell() {
 
   const [videoReviewContext, setVideoReviewContext] =
     useState<VideoReviewContext | null>(initialVideoReviewContext);
-  const [cfdSetupSearch, setCfdSetupSearch] = useState(() => readCfdSetupSearch(new URLSearchParams(window.location.search)));
+  const [tradeSetupSearch, setTradeSetupSearch] = useState(initialTradeSetupSearch);
   const [urlRevision, setUrlRevision] = useState(0);
-  const cfdLink = useMemo(() => parseCfdSetupLink(new URLSearchParams(cfdSetupSearch)), [cfdSetupSearch]);
+  const tradeLink = useMemo(() => {
+    const params = new URLSearchParams(tradeSetupSearch);
+    return { tab: params.get('tab'), ...parseTradeSetupLink(params) };
+  }, [tradeSetupSearch]);
+  const activeTradeLink = tradeLink.tab === activeTab && !videoReviewContext ? tradeLink : null;
   const [showShortcuts, setShowShortcuts] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const [showHeaderIntro, setShowHeaderIntro] = useState(true);
@@ -108,7 +119,7 @@ export function AppShell() {
     const handlePopState = () => {
       setActiveTab(initialWorkspaceTab());
       setVideoReviewContext(initialVideoReviewContext());
-      setCfdSetupSearch(readCfdSetupSearch(new URLSearchParams(window.location.search)));
+      setTradeSetupSearch(initialTradeSetupSearch());
       setUrlRevision((revision) => revision + 1);
     };
     window.addEventListener('popstate', handlePopState);
@@ -118,11 +129,11 @@ export function AppShell() {
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const hasVideoParamsInCfd = activeTab === 'cfd' && VIDEO_REVIEW_PARAMS.some((key) => params.has(key));
-    const hasSetupParamsInReview = activeTab === 'review' && CFD_SETUP_PARAMS.some((key) => key !== 'symbol' && params.has(key));
-    if (hasVideoParamsInCfd || hasSetupParamsInReview) {
-      writeWorkspaceUrl(activeTab, videoReviewContext, cfdSetupSearch);
+    const hasSetupParamsInVideo = videoReviewContext && TRADE_SETUP_PARAMS.some((key) => key !== 'symbol' && params.has(key));
+    if (hasVideoParamsInCfd || hasSetupParamsInVideo) {
+      writeWorkspaceUrl(activeTab, videoReviewContext, tradeSetupSearch);
     }
-  }, [activeTab, videoReviewContext, cfdSetupSearch, urlRevision]);
+  }, [activeTab, videoReviewContext, tradeSetupSearch, urlRevision]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => setShowHeaderIntro(false), 1500);
@@ -179,17 +190,20 @@ export function AppShell() {
 
   const navigateToWorkspace = useCallback(
     (tab: WorkspaceTab, videoContext: VideoReviewContext | null = null) => {
+      if (videoContext && tradeLink.tab === 'review') setTradeSetupSearch('');
       setVideoReviewContext(videoContext);
       setActiveTab(tab);
-      writeWorkspaceUrl(tab, videoContext, cfdSetupSearch);
+      writeWorkspaceUrl(tab, videoContext, tradeSetupSearch);
     },
-    [cfdSetupSearch]
+    [tradeLink.tab, tradeSetupSearch]
   );
 
-  const clearCfdSetupLink = useCallback(() => {
-    setCfdSetupSearch('');
-    if (new URLSearchParams(window.location.search).get('tab') === 'cfd') writeWorkspaceUrl('cfd', null);
-  }, []);
+  const clearTradeSetupLink = useCallback(() => {
+    const tab = new URLSearchParams(window.location.search).get('tab');
+    if (tab !== activeTab || (tab !== 'review' && tab !== 'cfd')) return;
+    setTradeSetupSearch('');
+    writeWorkspaceUrl(tab, null);
+  }, [activeTab]);
 
   const navigateToTab = useCallback(
     (tab: WorkspaceTab) => {
@@ -349,11 +363,14 @@ export function AppShell() {
             key={`review:${urlRevision}:${videoReviewContext?.videoId ?? 'market'}`}
             initialVideoContext={videoReviewContext}
             themeMode={themeMode}
+            tradeSetup={activeTradeLink?.setup}
+            tradeSetupWarning={activeTradeLink?.warning}
+            onClearTradeSetup={activeTradeLink ? clearTradeSetupLink : undefined}
           />
         ) : activeTab === 'cfd' ? (
           <ReviewSessionWorkspace key={`cfd:${urlRevision}`} market="cfd" themeMode={themeMode}
-            cfdSetup={cfdLink.setup} cfdSetupWarning={cfdLink.warning}
-            onClearCfdSetup={cfdSetupSearch ? clearCfdSetupLink : undefined} />
+            tradeSetup={activeTradeLink?.setup} tradeSetupWarning={activeTradeLink?.warning}
+            onClearTradeSetup={activeTradeLink ? clearTradeSetupLink : undefined} />
         ) : activeTab === 'positions' ? (
           <PositionReviewWorkspace themeMode={themeMode} />
         ) : (

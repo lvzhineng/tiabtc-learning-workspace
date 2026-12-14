@@ -378,35 +378,27 @@
 
 /* Chart Workspace Layout */
 .posrev-chart-workspace {
-  --posrev-header-height: 64px;
   position: relative;
   overflow: hidden;
-  grid-template-rows: var(--posrev-header-height) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr);
 }
 
 .posrev-chart-workspace > .bitlang-chart-header {
-  flex-wrap: nowrap;
   min-width: 0;
-  overflow: hidden;
+  gap: 6px 16px;
 }
 
 .posrev-chart-workspace > .bitlang-chart-header > div:first-child {
-  flex: 0 1 360px;
+  flex: 1 1 auto;
   min-width: 0;
 }
 
-.posrev-chart-workspace > .bitlang-chart-header > div:first-child > p {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.posrev-chart-title,
-.posrev-chart-header-actions {
+.posrev-chart-title {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: 4px 8px;
   min-width: 0;
 }
 
@@ -418,13 +410,12 @@
 }
 
 .posrev-chart-header-actions {
-  flex: 1 1 320px;
-  justify-content: flex-end;
-  overflow: hidden;
+  display: flex;
+  min-width: 0;
 }
 
 .posrev-chart-header-actions .bitlang-timeframes {
-  min-width: 0;
+  flex-wrap: wrap;
 }
 
 .posrev-header-pnl {
@@ -466,7 +457,8 @@
 
 .posrev-detail-drawer {
   position: absolute;
-  top: var(--posrev-header-height);
+  grid-row: 2 / 3;
+  top: 0;
   right: 0;
   bottom: 0;
   z-index: 60;
@@ -747,14 +739,11 @@
 }
 
 .posrev-chart-controls {
-  position: absolute;
-  top: 8px;
-  right: 10px;
-  z-index: 8;
+  position: static;
   display: flex;
   align-items: center;
   gap: 6px;
-  max-width: calc(100% - 20px);
+  max-width: min(40vw, 620px);
   overflow-x: auto;
   padding-bottom: 2px;
   white-space: nowrap;
@@ -828,27 +817,8 @@
 }
 
 @media (max-width: 1200px) {
-  .posrev-chart-workspace {
-    --posrev-header-height: 104px;
-  }
-
   .posrev-chart-workspace > .bitlang-chart-header {
-    flex-wrap: wrap;
-    align-content: center;
     padding: 8px 12px;
-  }
-
-  .posrev-chart-workspace > .bitlang-chart-header > div:first-child {
-    flex-basis: 100%;
-  }
-
-  .posrev-chart-header-actions {
-    flex-basis: 100%;
-    justify-content: flex-start;
-  }
-
-  .posrev-detail-toggle {
-    margin-left: auto;
   }
 
   .posrev-metrics-grid {

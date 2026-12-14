@@ -1,117 +1,91 @@
 import { useEffect, useMemo, useRef, useState, type RefObject } from 'react';
-import type { AutoscaleInfo, IChartApi, ISeriesApi, LineData, MouseEventParams, Time } from 'lightweight-charts';
+import type { ChartEvent, CrosshairMovePayload } from '@tradecanvas/chart';
+import type { ChartView } from './chart-view';
+import { reviewEma } from './review-ema';
 import type { Candlestick } from '@/domain/candle';
-import { candlePriceFormat, candlePricePrecision } from './chart-price';
-import { timestampMsToUtcTimestamp, utcTimestampToTimestampMs } from './chart-time';
+import { candlePricePrecision } from './chart-price';
 import { calculateEma, EMA_COLORS, EMA_PERIODS, type EmaPeriod } from './ema';
 import { loadEmaPreferences, saveEmaPreferences, type IndicatorScope } from './ema-preferences';
 import { EmaIndicatorLegend } from './EmaIndicatorLegend';
 
-type RecordState = { line: ISeriesApi<'Line'>; values: Map<number, number>; last: number | null };
 type Values = Record<EmaPeriod, number | null>;
 const emptyValues = (): Values => ({ 20: null, 60: null, 120: null });
 const EMPTY_CANDLES: Candlestick[] = [];
 
 export function EmaIndicators({ chart, chartOwner, candles, contextKey, scope,
   warmupCandles = EMPTY_CANDLES, ready = true, loading = false, warning, pricePrecision,
-  excludeFromAutoscale = false,
 }: {
-  chart: IChartApi; chartOwner: RefObject<IChartApi | null>; candles: Candlestick[];
+  chart: ChartView; chartOwner: RefObject<ChartView | null>; candles: Candlestick[];
   contextKey: string; scope: IndicatorScope; warmupCandles?: Candlestick[];
   ready?: boolean; loading?: boolean; warning?: string | null; pricePrecision?: number;
-  excludeFromAutoscale?: boolean;
 }) {
   const [preferences, setPreferences] = useState(() => loadEmaPreferences(scope));
   const [values, setValues] = useState<Values>(emptyValues);
   const effectivePrecision = useMemo(() => pricePrecision ?? candlePricePrecision(candles), [pricePrecision, candles]);
-  const recordsRef = useRef(new Map<EmaPeriod, RecordState>());
-  const hoverTimeRef = useRef<number | null>(null);
-  const excludeRef = useRef(excludeFromAutoscale);
-  excludeRef.current = excludeFromAutoscale;
-  const previousRef = useRef<{ key: string; candles: Candlestick[]; warmup: Candlestick[] } | null>(null);
-
-  const refreshValuesRef = useRef(() => {});
-  refreshValuesRef.current = () => {
-    const next = emptyValues();
-    for (const period of EMA_PERIODS) {
-      const record = recordsRef.current.get(period);
-      next[period] = record ? hoverTimeRef.current === null ? record.last
-        : record.values.get(hoverTimeRef.current) ?? null : null;
-    }
-    setValues((previous) => EMA_PERIODS.every((period) => previous[period] === next[period]) ? previous : next);
-  };
+  const instances = useRef(new Map<EmaPeriod, string>());
+  const hover = useRef<number | null>(null);
 
   useEffect(() => { saveEmaPreferences(scope, preferences); }, [scope, preferences]);
 
   useEffect(() => {
-    const records = new Map<EmaPeriod, RecordState>();
+    const ids = new Map<EmaPeriod, string>();
+    const engine = chart.engine;
     for (const period of EMA_PERIODS) {
-      const line = chart.addLineSeries({
-        color: EMA_COLORS[period], lineWidth: 2, title: `EMA ${period}`,
-        priceScaleId: 'right', priceLineVisible: false, lastValueVisible: false,
-        crosshairMarkerVisible: false, visible: false,
-        autoscaleInfoProvider: (base: () => AutoscaleInfo | null) => excludeRef.current ? null : base(),
-      });
-      records.set(period, { line, values: new Map(), last: null });
+      const id = engine.addIndicator(reviewEma.descriptor.id, { period });
+      if (!id) continue;
+      engine.updateIndicatorStyle(id, { colors: [EMA_COLORS[period]], lineWidths: [2] });
+      ids.set(period, id);
     }
-    recordsRef.current = records;
-    previousRef.current = null;
-    const handleCrosshair = (event: MouseEventParams<Time>) => {
-      hoverTimeRef.current = event.point && typeof event.time === 'number'
-        ? utcTimestampToTimestampMs(event.time) : null;
-      refreshValuesRef.current();
-    };
-    chart.subscribeCrosshairMove(handleCrosshair);
+    instances.current = ids;
     return () => {
-      recordsRef.current = new Map();
-      previousRef.current = null;
-      if (chartOwner.current === chart) {
-        chart.unsubscribeCrosshairMove(handleCrosshair);
-        for (const record of records.values()) chart.removeSeries(record.line);
-      }
+      if (chartOwner.current === chart) ids.forEach((id) => engine.removeIndicator(id));
     };
   }, [chart, chartOwner]);
 
+  const firstMs = candles[0]?.timestampMs;
   useEffect(() => {
-    for (const period of EMA_PERIODS) recordsRef.current.get(period)?.line.applyOptions({
-      visible: ready && preferences.visibility[period],
-      ...(candles.length ? { priceFormat: candlePriceFormat(candles, effectivePrecision) } : {}),
-    });
-  }, [chart, ready, preferences.visibility, candles, effectivePrecision, excludeFromAutoscale]);
+    hover.current = null;
+    const history = firstMs == null ? [] : warmupCandles.filter((bar) => bar.timestampMs < firstMs);
+    for (const [period, id] of instances.current) {
+      const seed = calculateEma(history, period).at(-1)?.value ?? '';
+      chart.engine.updateIndicator(id, { period, seed });
+    }
+  }, [chart, contextKey, warmupCandles, firstMs]);
 
   useEffect(() => {
-    const previous = previousRef.current;
-    if (previous?.key !== contextKey) hoverTimeRef.current = null;
-    const canAppend = previous && previous.key === contextKey && previous.warmup === warmupCandles &&
-      previous.candles.length > 0 && candles.length > previous.candles.length &&
-      candles[0] === previous.candles[0] &&
-      candles[previous.candles.length - 1] === previous.candles[previous.candles.length - 1] &&
-      previous.candles.every((bar, index) => candles[index] === bar);
-    // Seed from closed history preceding the plotted sequence. Warmup values
-    // never add timestamps to the chart or reveal the replay's future buffer.
-    const warmup = candles.length ? warmupCandles.filter((bar) => bar.timestampMs < candles[0].timestampMs) : EMPTY_CANDLES;
-    for (const period of EMA_PERIODS) {
-      const record = recordsRef.current.get(period);
-      if (!record) continue;
-      if (canAppend && record.last !== null) {
-        let value = record.last;
-        for (let index = previous.candles.length; index < candles.length; index++) {
-          value += (2 / (period + 1)) * (candles[index].close - value);
-          record.values.set(candles[index].timestampMs, value);
-          record.line.update({ time: timestampMsToUtcTimestamp(candles[index].timestampMs), value });
-        }
-        record.last = value;
-      } else {
-        const seed = calculateEma(warmup, period).at(-1)?.value;
-        const points = calculateEma(candles, period, seed);
-        record.values = new Map(points.map((point) => [point.timestampMs, point.value]));
-        record.last = points.at(-1)?.value ?? null;
-        record.line.setData(points.map((point): LineData => ({ time: timestampMsToUtcTimestamp(point.timestampMs), value: point.value })));
-      }
+    for (const [period, id] of instances.current) {
+      chart.engine.setIndicatorVisible(id, ready && preferences.visibility[period]);
     }
-    previousRef.current = { key: contextKey, candles, warmup: warmupCandles };
-    refreshValuesRef.current();
-  }, [chart, candles, contextKey, warmupCandles]);
+  }, [chart, ready, preferences.visibility]);
+
+  useEffect(() => {
+    const engine = chart.engine;
+    const refresh = () => {
+      const time = hover.current ?? candles.at(-1)?.timestampMs;
+      const next = emptyValues();
+      if (time != null) {
+        for (const [period, id] of instances.current) {
+          next[period] = engine.getIndicatorOutput(id)?.values.get(time)?.value ?? null;
+        }
+      }
+      setValues((previous) => EMA_PERIODS.every((period) => previous[period] === next[period]) ? previous : next);
+    };
+    const move = ({ payload }: ChartEvent<CrosshairMovePayload>) => {
+      hover.current = payload.bar?.time ?? null;
+      refresh();
+    };
+    const leave = () => { hover.current = null; refresh(); };
+    engine.on('crosshairMove', move);
+    engine.on('crosshairLeave', leave);
+    // Parent supplies the revealed bars in its data effect.
+    const frame = requestAnimationFrame(refresh);
+    return () => {
+      cancelAnimationFrame(frame);
+      if (chartOwner.current !== chart) return;
+      engine.off('crosshairMove', move);
+      engine.off('crosshairLeave', leave);
+    };
+  }, [chart, chartOwner, candles, warmupCandles, ready, preferences.visibility]);
 
   const hiddenWarmupCount = useMemo(() => candles.length
     ? warmupCandles.filter((bar) => bar.timestampMs < candles[0].timestampMs).length : 0, [warmupCandles, candles]);

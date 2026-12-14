@@ -1,19 +1,21 @@
 import { isCfdSymbol } from '@/api/cfd-api';
+import { timeframeMs } from '@/chart/chart-time';
+import type { Candlestick } from '@/domain/candle';
 import { REVIEW_TIMEFRAMES, type ReviewTimeframe } from '@/domain/timeframe';
 import type { DrawingToolState } from '@/features/drawings/drawing-types';
 import { MIN_REVIEW_TIMESTAMP_MS } from './review-ui-state';
 
-const LEVELS = [
+export const TRADE_SETUP_LEVELS = [
   { key: 'entry', label: '入场', color: '#2563eb' },
   { key: 'sl', label: '止损', color: '#ef4444' },
-  { key: 'tp', label: '止盈 2R', color: '#16a34a' },
+  { key: 'tp', label: '止盈', color: '#16a34a' },
   { key: 'swing', label: '波段目标', color: '#f97316' },
 ] as const;
 
-type LevelKey = typeof LEVELS[number]['key'];
-export const CFD_SETUP_PARAMS = ['symbol', 'interval', 't', 'side', ...LEVELS.map(({ key }) => key), 'id'];
+type LevelKey = typeof TRADE_SETUP_LEVELS[number]['key'];
+export const TRADE_SETUP_PARAMS = ['symbol', 'interval', 't', 'side', ...TRADE_SETUP_LEVELS.map(({ key }) => key), 'id'];
 
-export type CfdSetupLink = {
+export type TradeSetupLink = {
   symbol: string;
   timeframe: ReviewTimeframe;
   entryTimeMs: number;
@@ -22,15 +24,22 @@ export type CfdSetupLink = {
   id: string;
 };
 
-export function readCfdSetupSearch(params: URLSearchParams): string {
-  if (params.get('tab') !== 'cfd') return '';
+function setupTab(params: URLSearchParams): 'cfd' | 'review' | null {
+  const tab = params.get('tab');
+  if (tab !== 'cfd' && tab !== 'review') return null;
+  return TRADE_SETUP_PARAMS.some((key) => (tab === 'cfd' || key !== 'symbol') && params.has(key))
+    ? tab : null;
+}
+
+export function readTradeSetupSearch(params: URLSearchParams): string {
+  const tab = setupTab(params);
+  if (!tab) return '';
   const setup = new URLSearchParams();
-  for (const key of CFD_SETUP_PARAMS) {
+  for (const key of TRADE_SETUP_PARAMS) {
     const value = params.get(key);
     if (value !== null) setup.set(key, value);
   }
-  if (!setup.size) return '';
-  setup.set('tab', 'cfd');
+  setup.set('tab', tab);
   return setup.toString();
 }
 
@@ -44,16 +53,19 @@ function parseEntryTime(value: string): number {
   return Date.parse(value);
 }
 
-export function parseCfdSetupLink(params: URLSearchParams, now = Date.now()): {
-  setup: CfdSetupLink | null;
+export function parseTradeSetupLink(params: URLSearchParams, now = Date.now()): {
+  setup: TradeSetupLink | null;
   warning: string | null;
 } {
   const failure = (reason: string) => ({ setup: null, warning: `策略审批链接${reason}。` });
-  if (params.get('tab') !== 'cfd' || !CFD_SETUP_PARAMS.some((key) => params.has(key))) {
+  const tab = setupTab(params);
+  if (!tab) {
     return { setup: null, warning: null };
   }
-  const symbol = params.get('symbol')?.trim().toUpperCase();
-  if (!isCfdSymbol(symbol)) return failure('缺少有效的 Gate CFD 品种');
+  const symbol = (params.get('symbol') ?? '').trim().toUpperCase();
+  if (tab === 'cfd' ? !isCfdSymbol(symbol) : !/^[A-Z0-9]{3,15}USDT$/.test(symbol)) {
+    return failure(tab === 'cfd' ? '缺少有效的 Gate CFD 品种' : '缺少有效的 Bybit USDT 永续合约');
+  }
 
   const timeframe = (params.get('interval') ?? '5').trim().toUpperCase() as ReviewTimeframe;
   if (!REVIEW_TIMEFRAMES.includes(timeframe)) return failure('使用了不支持的 K 线周期');
@@ -67,8 +79,8 @@ export function parseCfdSetupLink(params: URLSearchParams, now = Date.now()): {
   const side = rawSide === 'long' || rawSide === '多' ? 'long'
     : rawSide === 'short' || rawSide === '空' ? 'short' : null;
   const ignored = rawSide && !side ? ['方向'] : [];
-  const prices: CfdSetupLink['prices'] = {};
-  for (const { key, label } of LEVELS) {
+  const prices: TradeSetupLink['prices'] = {};
+  for (const { key, label } of TRADE_SETUP_LEVELS) {
     const value = params.get(key)?.trim();
     if (!value) continue;
     const price = Number(value);
@@ -84,8 +96,22 @@ export function parseCfdSetupLink(params: URLSearchParams, now = Date.now()): {
   };
 }
 
-export function cfdSetupDrawings(setup: CfdSetupLink): DrawingToolState[] {
-  return LEVELS.flatMap(({ key, label, color }) => {
+export function findTradeSetupEntryAnchor(candles: Candlestick[], setup: TradeSetupLink) {
+  let low = 0;
+  let high = candles.length;
+  while (low < high) {
+    const middle = Math.floor((low + high) / 2);
+    if (candles[middle].timestampMs <= setup.entryTimeMs) low = middle + 1;
+    else high = middle;
+  }
+  const bar = candles[low - 1];
+  if (bar?.symbol !== setup.symbol || bar.interval !== setup.timeframe) return null;
+  const closeTimeMs = bar.timestampMs + timeframeMs(setup.timeframe);
+  return { bar, closeTimeMs, containsEntry: setup.entryTimeMs < closeTimeMs };
+}
+
+export function tradeSetupDrawings(setup: TradeSetupLink): DrawingToolState[] {
+  return TRADE_SETUP_LEVELS.flatMap(({ key, label, color }) => {
     const price = setup.prices[key];
     if (price === undefined) return [];
     return [{
@@ -98,6 +124,8 @@ export function cfdSetupDrawings(setup: CfdSetupLink): DrawingToolState[] {
       color,
       text: label,
       locked: true,
+      lineWidth: key === 'entry' ? 3 : 1,
+      ...(key === 'entry' ? {} : { extra: { lineStyle: 'dashed' } }),
     }];
   });
 }

@@ -1,7 +1,7 @@
 import type { TradingSession } from '@/chart/trading-sessions';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Copy, RefreshCw } from 'lucide-react';
-import type { SeriesMarker, UTCTimestamp } from 'lightweight-charts';
+import { Copy, Eye, EyeOff, RefreshCw } from 'lucide-react';
+import { buildTradeMarkers, type TradeMarkerEvent } from '@/chart/system-marker';
 import {
   fetchBitlangEarlierCandles,
   fetchBitlangLaterCandles,
@@ -26,15 +26,9 @@ import {
   shouldAttemptEarlierCandleLoad,
   shouldAttemptLaterCandleLoad,
 } from '@/chart/candle-edge-load-guard';
-import {
-  formatChartTime,
-  timestampMsToUtcTimestamp,
-  timeframeMs,
-} from '@/chart/chart-time';
+import { formatChartTime } from '@/chart/chart-time';
 import type { Candlestick } from '@/domain/candle';
 import { TIMEFRAME_DISPLAY_MAP, type ReviewTimeframe } from '@/domain/timeframe';
-import { DraggableDrawingToolbar } from '@/features/drawings/DraggableDrawingToolbar';
-import { DrawingObjectTreePanel } from '@/features/drawings/DrawingObjectTreePanel';
 import { useDrawingWorkspace } from '@/features/review-workspace/useDrawingWorkspace';
 import {
   bybitSymbol,
@@ -46,6 +40,9 @@ import type { AnnotatedBitlangTrade, BitlangTrade } from './bitlang-types';
 
 export function BitlangTradeChart({
   trade,
+  symbolTrades,
+  showOtherTrades,
+  onToggleOtherTrades,
   timeframe,
   themeMode,
   focusRevision,
@@ -54,6 +51,9 @@ export function BitlangTradeChart({
   tagNames,
 }: {
   trade: AnnotatedBitlangTrade;
+  symbolTrades: BitlangTrade[];
+  showOtherTrades: boolean;
+  onToggleOtherTrades: () => void;
   timeframe: ReviewTimeframe;
   themeMode: 'dark' | 'light';
   focusRevision: number;
@@ -90,36 +90,9 @@ export function BitlangTradeChart({
     );
     return cached?.candles ?? [];
   });
-  const {
-    ready: drawingReady,
-    activeTool,
-    setActiveTool,
-    magnetEnabled,
-    toggleMagnet,
-    drawings,
-    allDrawings,
-    hideAllDrawings,
-    toggleHideAllDrawings,
-    hiddenDrawingIds,
-    toggleHideDrawing,
-    deleteDrawingById,
-    toggleLockDrawing,
-    isObjectTreeOpen,
-    toggleObjectTree,
-    selectedDrawingId,
-    setSelectedDrawingId,
-    saveDrawingState,
-    deleteSelectedDrawing,
-    clearAllDrawings,
-    toggleLockSelected,
-    undo,
-    redo,
-  } = useDrawingWorkspace(symbol, timeframe, 'bitlang', {
+  const drawingWorkspace = useDrawingWorkspace(symbol, timeframe, 'bitlang', {
     tradeId: trade.id,
   });
-  const selectedDrawing = drawings.find(
-    (drawing) => drawing.id === selectedDrawingId
-  );
   const contextReady = loadedContextKey === chartContextKey;
   const calibrationSamples = useMemo(() => [
     { timeMs: entryTimeMs, price: trade.entryPrice },
@@ -344,9 +317,6 @@ export function BitlangTradeChart({
     setReloadToken((value) => value + 1);
   }, [loadEarlier, loadLater]);
 
-  const handleDrawingComplete = useCallback(() => {
-    setActiveTool('select');
-  }, [setActiveTool]);
 
   const chartLoading = loading || !contextReady;
   const chartError = contextReady ? error : null;
@@ -364,71 +334,54 @@ export function BitlangTradeChart({
     }
     return pricePrecision(values());
   }, [displayedCandles, trade.entryPrice, trade.exitPrice]);
-  const markers = useMemo(
-    () =>
-      buildTradeMarkers(
-        trade,
-        timeframe,
-        displayedCandles,
-        displayedPricePrecision
-      ),
-    [displayedCandles, displayedPricePrecision, timeframe, trade]
+  const [showOtherLabels, setShowOtherLabels] = useState(false);
+  const events = useMemo(() => buildBitlangEvents(showOtherTrades ? symbolTrades : [trade]),
+    [showOtherTrades, symbolTrades, trade]);
+  const { markers, pricePoints } = useMemo(
+    () => buildTradeMarkers(
+      events,
+      new Set([trade.id]), false, timeframe, displayedCandles, displayedPricePrecision, showOtherLabels
+    ),
+    [events, trade.id, timeframe, displayedCandles, displayedPricePrecision, showOtherLabels]
   );
 
   return (
     <div ref={chartRootRef} className="bitlang-chart">
-      <DraggableDrawingToolbar
-        disabled={!drawingReady}
-        activeTool={activeTool}
-        magnetEnabled={magnetEnabled}
-        selectedDrawingId={selectedDrawingId}
-        selectedLocked={Boolean(selectedDrawing?.locked)}
-        hideAllDrawings={hideAllDrawings}
-        isObjectTreeOpen={isObjectTreeOpen}
-        onSelectTool={setActiveTool}
-        onToggleMagnet={toggleMagnet}
-        onToggleHideAllDrawings={toggleHideAllDrawings}
-        onToggleObjectTree={toggleObjectTree}
-        onUndo={undo}
-        onRedo={redo}
-        onToggleLock={toggleLockSelected}
-        onDeleteSelected={deleteSelectedDrawing}
-        onClearAll={clearAllDrawings}
-        clearAllTitle="清空当前交易所有画线"
-      />
-      {isObjectTreeOpen && (
-        <DrawingObjectTreePanel
-          drawings={allDrawings}
-          selectedDrawingId={selectedDrawingId}
-          hiddenDrawingIds={hiddenDrawingIds}
-          onSelectDrawing={setSelectedDrawingId}
-          onToggleHideDrawing={toggleHideDrawing}
-          onToggleLockDrawing={toggleLockDrawing}
-          onDeleteDrawing={deleteDrawingById}
-          onClearAllDrawings={clearAllDrawings}
-          onClose={toggleObjectTree}
-        />
-      )}
-      <div className="posrev-chart-controls posrev-chart-overlay-actions">
-      {displayedCandles.length > 0 && !chartLoading && (
-        <div className="posrev-venue-badge" title={offsetTitle}>{candleVenueLabel('bybit')}{offsetLabel}</div>
-      )}
-      <button
-        type="button"
-        className="posrev-copy-chart"
-        onClick={copyChart}
-        disabled={copyingChart || displayedCandles.length === 0}
-        title="复制 K 线图到剪贴板"
-      >
-        {copyingChart ? <RefreshCw size={14} className="spin" /> : <Copy size={14} />}
-        <span>{copyingChart ? '复制中' : '复制图表'}</span>
-      </button>
-      <button type="button" className="posrev-copy-chart posrev-export-card" onClick={() => void exportCard()}
-        disabled={exportingCard || copyingChart || displayedCandles.length === 0}>
-        {exportingCard ? '导出中…' : '导出复盘卡片'}
-      </button>
-      </div>
       <ChartCanvas
+        key={drawingWorkspace.key}
+        toolbarActions={<>
+          <div className="posrev-chart-controls posrev-chart-overlay-actions">
+          {symbolTrades.length > 1 && (
+            <button
+              type="button"
+              className={`posrev-copy-chart ${showOtherTrades ? 'active' : ''}`}
+              onClick={onToggleOtherTrades}
+              aria-pressed={showOtherTrades}
+              title={`${showOtherTrades ? '隐藏' : '显示'} ${symbol} 的其他 ${symbolTrades.length - 1} 笔交易（不受列表筛选影响）`}
+            >
+              {showOtherTrades ? <Eye size={14} /> : <EyeOff size={14} />}
+              <span>{showOtherTrades ? '隐藏其他交易' : '显示其他交易'}</span>
+            </button>
+          )}
+          {displayedCandles.length > 0 && !chartLoading && (
+            <div className="posrev-venue-badge" title={offsetTitle}>{candleVenueLabel('bybit')}{offsetLabel}</div>
+          )}
+          <button
+            type="button"
+            className="posrev-copy-chart"
+            onClick={copyChart}
+            disabled={copyingChart || displayedCandles.length === 0}
+            title="复制 K 线图到剪贴板"
+          >
+            {copyingChart ? <RefreshCw size={14} className="spin" /> : <Copy size={14} />}
+            <span>{copyingChart ? '复制中' : '复制图表'}</span>
+          </button>
+          <button type="button" className="posrev-copy-chart posrev-export-card" onClick={() => void exportCard()}
+            disabled={exportingCard || copyingChart || displayedCandles.length === 0}>
+            {exportingCard ? '导出中…' : '导出复盘卡片'}
+          </button>
+          </div>
+        </>}
         indicatorScope="bitlang"
         candles={displayedCandles}
         symbol={symbol}
@@ -436,6 +389,8 @@ export function BitlangTradeChart({
         viewportContextKey={chartContextKey}
         themeMode={themeMode}
         systemMarkers={markers}
+        tradePricePoints={pricePoints}
+        onViewportAnchorChange={(_, visibleSpan) => setShowOtherLabels(visibleSpan <= 35)}
         focusRangeMs={
           contextReady && displayedCandles.length > 0
             ? clipTradeFocusRange(entryTimeMs, exitTimeMs, displayedCandles, timeframe)
@@ -447,16 +402,7 @@ export function BitlangTradeChart({
         isLoadingEarlier={isLoadingEarlier}
         onLoadLater={loadLater}
         isLoadingLater={isLoadingLater}
-        drawings={drawings}
-        activeDrawingTool={drawingReady ? activeTool : 'select'}
-        selectedDrawingId={selectedDrawingId}
-        magnetEnabled={magnetEnabled}
-        drawingVideoId={trade.id}
-        onSelectDrawing={setSelectedDrawingId}
-        onSaveDrawing={saveDrawingState}
-        onDeleteDrawing={deleteDrawingById}
-        onToggleLockDrawing={toggleLockDrawing}
-        onDrawingComplete={handleDrawingComplete}
+        drawingWorkspace={drawingWorkspace}
         showVolume
         sessionBands={sessionBands}
         showWeekendBands={showWeekendBands}
@@ -494,44 +440,20 @@ export function BitlangTradeChart({
   );
 }
 
-function buildTradeMarkers(
-  trade: BitlangTrade,
-  timeframe: ReviewTimeframe,
-  candles: Candlestick[],
-  displayedPricePrecision: number
-): SeriesMarker<UTCTimestamp>[] {
-  if (!candles.length) return [];
-  const interval = timeframeMs(timeframe);
-  const markerTime = (eventTimeMs: number) => {
-    const candle =
-      candles.find(
-        (item) =>
-          item.timestampMs <= eventTimeMs &&
-          item.timestampMs + interval > eventTimeMs
-      ) ||
-      candles.reduce((nearest, item) =>
-        Math.abs(item.timestampMs - eventTimeMs) <
-        Math.abs(nearest.timestampMs - eventTimeMs)
-          ? item
-          : nearest
-      );
-    return timestampMsToUtcTimestamp(candle.timestampMs);
-  };
-  const isLong = trade.direction === '多';
-  return [
-    {
-      time: markerTime(Date.parse(trade.entryTime)),
-      position: isLong ? 'belowBar' : 'aboveBar',
-      color: isLong ? '#089981' : '#f23645',
-      shape: isLong ? 'arrowUp' : 'arrowDown',
-      text: `开 ${formatPrice(trade.entryPrice, displayedPricePrecision)}`,
-    },
-    {
-      time: markerTime(Date.parse(trade.exitTime)),
-      position: isLong ? 'aboveBar' : 'belowBar',
-      color: trade.profit >= 0 ? '#089981' : '#f23645',
-      shape: isLong ? 'arrowDown' : 'arrowUp',
-      text: `平 ${formatPrice(trade.exitPrice, displayedPricePrecision)}`,
-    },
-  ];
+function buildBitlangEvents(trades: BitlangTrade[]): TradeMarkerEvent[] {
+  const events: TradeMarkerEvent[] = [];
+  for (const trade of trades) {
+    const isLong = trade.direction === '多';
+    const entry = tradeEntryMs(trade);
+    const exit = tradeExitMs(trade);
+    if (Number.isFinite(entry)) events.push({
+      key: trade.id, timeMs: entry, price: trade.entryPrice, side: isLong ? 'buy' : 'sell',
+      label: '开', shortLabel: '开',
+    });
+    if (Number.isFinite(exit)) events.push({
+      key: trade.id, timeMs: exit, price: trade.exitPrice, side: isLong ? 'sell' : 'buy',
+      label: '平', shortLabel: '平', color: trade.profit >= 0 ? '#089981' : '#f23645',
+    });
+  }
+  return events.sort((a, b) => a.timeMs - b.timeMs);
 }

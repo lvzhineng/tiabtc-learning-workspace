@@ -6,7 +6,6 @@ import React, {
   useState,
 } from 'react';
 import type { ActiveToolType } from './drawing-types';
-import type { PositionToolParams } from '@/features/paper-trading/paper-trade-types';
 import {
   IconArrowDown,
   IconArrowUp,
@@ -23,7 +22,6 @@ import {
   IconLock,
   IconLongPosition,
   IconMagnet,
-  IconPaperTrading,
   IconParallelChannel,
   IconRectangle,
   IconRedo,
@@ -45,7 +43,6 @@ interface DraggableDrawingToolbarProps {
   magnetEnabled: boolean;
   selectedDrawingId: string | null;
   selectedLocked: boolean;
-  selectedPositionInfo?: PositionToolParams | null;
   hideAllDrawings?: boolean;
   isObjectTreeOpen?: boolean;
   onSelectTool: (tool: ActiveToolType) => void;
@@ -58,8 +55,6 @@ interface DraggableDrawingToolbarProps {
   onDeleteSelected: () => void;
   onClearAll: () => void;
   clearAllTitle?: string;
-  onOpenPaperTrading?: () => void;
-  onCreatePaperTradeFromPosition?: (params: PositionToolParams) => void;
 }
 
 const STORAGE_KEY = 'tiabtc-drawing-toolbar-pos-v2';
@@ -105,7 +100,6 @@ export const DraggableDrawingToolbar = memo(function DraggableDrawingToolbar({
   magnetEnabled,
   selectedDrawingId,
   selectedLocked,
-  selectedPositionInfo,
   hideAllDrawings = false,
   isObjectTreeOpen = false,
   onSelectTool,
@@ -118,8 +112,6 @@ export const DraggableDrawingToolbar = memo(function DraggableDrawingToolbar({
   onDeleteSelected,
   onClearAll,
   clearAllTitle = '清空当前 Symbol 所有画线',
-  onOpenPaperTrading,
-  onCreatePaperTradeFromPosition,
 }: DraggableDrawingToolbarProps) {
   const [position, setPosition] = useState<{ left: number; top: number }>(() => {
     try {
@@ -332,18 +324,6 @@ export const DraggableDrawingToolbar = memo(function DraggableDrawingToolbar({
           <IconRedo />
         </button>
 
-        {onOpenPaperTrading && (
-          <button
-            type="button"
-            disabled={disabled}
-            className="toolbar-btn"
-            onClick={onOpenPaperTrading}
-            title="打开模拟交易面板"
-          >
-            <IconPaperTrading />
-          </button>
-        )}
-
         {selectedDrawingId && (
           <button
             type="button"
@@ -375,23 +355,6 @@ export const DraggableDrawingToolbar = memo(function DraggableDrawingToolbar({
         >
           <IconClear />
         </button>
-
-        {selectedPositionInfo && onCreatePaperTradeFromPosition && (
-          <button
-            type="button"
-            disabled={disabled}
-            className="toolbar-paper-trade-btn"
-            onClick={() => onCreatePaperTradeFromPosition(selectedPositionInfo)}
-            style={{
-              background:
-                selectedPositionInfo.type === 'LONG' ? '#089981' : '#f23645',
-            }}
-            title={`开仓: ${selectedPositionInfo.type} R:R=${selectedPositionInfo.rrRatio}R`}
-          >
-            模拟开仓 ({selectedPositionInfo.type === 'LONG' ? '多' : '空'}{' '}
-            {selectedPositionInfo.rrRatio}R)
-          </button>
-        )}
       </div>
     </div>
   );

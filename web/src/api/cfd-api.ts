@@ -120,6 +120,23 @@ function fetchCandles(symbol: string, interval: ReviewTimeframe, params: Record<
   return waitForRequest(request, signal);
 }
 
+export async function verifyCfdGap(symbol: string, interval: ReviewTimeframe, left: number, right: number, signal: AbortSignal) {
+  const params = new URLSearchParams({ symbol, interval, left: String(left), right: String(right) });
+  const data = await requestJson<Pick<Response, 'candles'> & { confirmedBreak: boolean }>(
+    `/api/cfd/verify-gap?${params}`, { signal }
+  );
+  const bars = parseCandleRows(data.candles.map((row) => ({ ...row, volume: 0 })), symbol, interval);
+  if (bars.length !== data.candles.length || bars.some(bar => bar.timestampMs <= left || bar.timestampMs >= right)
+      || data.confirmedBreak !== (bars.length === 0)) throw new Error('Gate 缺口核验结果无效');
+  if (bars.length) {
+    for (const [path, entry] of cache) {
+      const first = entry.batch.candles[0];
+      if (first?.symbol === symbol && first.interval === interval) cache.delete(path);
+    }
+  }
+  return bars;
+}
+
 export function fetchChartCandles(symbol: string, interval: ReviewTimeframe, anchor: number, signal?: AbortSignal): Promise<CandleBatch> {
   return fetchCandles(symbol, interval, { anchor: String(anchor) }, signal);
 }

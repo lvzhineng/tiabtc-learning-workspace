@@ -7,7 +7,7 @@
 本项目是一个本地运行的交易学习与复盘工作台，包含五个入口：
 
 1. **顺序学习**：导入任意 YouTube 频道或播放列表，管理学习状态，并从视频发布时间进入行情复盘。TiaBTC 频道是示例模板，不是唯一目录。
-2. **行情复盘**：查看 Bybit 永续合约历史 K 线、成交量、自由回放、持久化画图和模拟交易。
+2. **行情复盘**：查看 Bybit 永续合约历史 K 线、成交量、自由回放和持久化画图。模拟交易已下线，保留历史记录，工作台不请求模拟交易接口。
 3. **bit浪浪实盘分析**：读取导入的历史交割单，左侧选择交易，右侧显示对应 K 线、成交量和开平仓标记。
 4. **仓位复盘**：读取本机保存的 Bitget UTA / Gate 永续 / Gate CFD 只读密钥，手动同步历史仓位与当前持仓，所有交易所仓位汇聚在同一列表，右侧显示对应 K 线、开平仓标记，并支持备注与标签。
 5. **全球市场**：独立读取 Gate 公共 TradFi 行情，动态读取品种/分类目录，提供分类、跨分类搜索与本机自选收藏；默认隐藏杠杆档位变体。原有黄金 XAUUSD、白银 XAGUSD、纳斯达克100 NAS100、标普500 US500、日经225 JPN225 作为无目录时的回退。支持自由回放和持久化画图；不显示成交量，不提供模拟交易。数据来源标注「Gate CFD」，内部 tab / API / 缓存键仍使用 `cfd`。
@@ -55,7 +55,7 @@ Python 后端是纯 API 服务。禁止恢复项目目录静态文件服务；�
 - **GC 黄金期货已退役**：不恢复入口、样本自动下载或运行时 GC 分支；旧 `gc_candles` 与 GC 画线保留，不迁移成 CFD。
 - **全球市场（CFD）** 独立顶部入口读取 Gate 公共 `/tradfi/symbols/{symbol}/klines`，不走 Gate 永续或私有账户接口；只写 `cfd_candles` / `cfd_cache_ranges`，休市空区间记为已查询范围，不作为加密连续行情缺口修复。每页最多500根，单次响应最多3000根；5m 优先原生，只有明确不支持时才由1m聚合。品种目录走公共 `/tradfi/symbols` 与 `/tradfi/symbols/categories`，共用行情请求锁/限频，缓存一小时、手动刷新间隔至少60秒；`.run/cfd-symbols.json` 保存最近目录及历史已知品种，不引入数据库迁移。不得按休市状态删除品种，不推断或截断杠杆后缀；单字母股票代码有效。目录扩展必须同步兼容画线、书签、偏好及复盘档案校验。
 - **OI/CVD 已退役**：不要恢复行情复盘 OI/CVD 开关、副图、`GET /api/chart/flow` 或启动预热。旧 `market_oi_*` / `market_cvd_*` 表若已存在则保留历史数据；新库不再创建，也不再自动更新。
-- CFD 缓存范围带 `cache_version`：旧范围默认为0，保留原始行情，按请求窗口重新核验后才记为1；不全库重下。未收盘及收盘缓冲区仅内存复用30秒，不记为永久范围，收盘后重读；日/周缓存额外容纳夏令时的一小时时长差异，不平移时间戳。前端 Gate CFD 仓位（含 Exness 指数参考）分片同样30秒过期。回退到旧版代码前须停止后端、备份范围元数据并移除新增 `cache_version` 列（旧代码按5列插入）；K线、画线和仓位无需删除。
+- CFD 缓存范围带 `cache_version`：旧范围默认为0，版本1可能漏掉结束秒的 K 线。保留原始行情，按请求窗口重新核验后才记为2。Gate 的 end_time 是不含结束秒的上界，传入工作台闭区间结束毫秒整除1000后加1，不全库重下。未收盘及收盘缓冲区仅内存复用30秒，不记为永久范围，收盘后重读；日/周缓存额外容纳夏令时的一小时时长差异，不平移时间戳。前端 Gate CFD 仓位（含 Exness 指数参考）分片同样30秒过期。回退到旧版代码前须停止后端、备份范围元数据并移除新增 `cache_version` 列（旧代码按5列插入）；K线、画线和仓位无需删除。
 - 上述三个入口的 K 线共用 `market_candles` 和 `market_cache_ranges`。
 - **仓位复盘** K 线规则：
   - Exness 文件导入仓位优先走独立 Exness 原生行情，见下文；BTCUSD 不走 Bybit；
@@ -74,7 +74,7 @@ Python 后端是纯 API 服务。禁止恢复项目目录静态文件服务；�
 ### 3.2 时间
 
 - API、领域对象和图表内部时间统一使用 **Unix 毫秒**。
-- Lightweight Charts 的 `UTCTimestamp` 只在图表适配边界转换为秒。
+- TradeCanvas 的 `Chart`、指标、画线和系统标记均使用 Unix 毫秒。回放游标由工作台管理，传给引擎的行情只含已揭示部分。
 - 交易数据中的 `entryTime`、`exitTime` 必须带明确时区。
 - 用户界面统一按 `Asia/Shanghai` 显示。
 - 十字线完整时间格式为：`YYYY-MM-DD HH:mm 周X`。
@@ -91,8 +91,9 @@ Python 后端是纯 API 服务。禁止恢复项目目录静态文件服务；�
 - 双击 K 线用于定位对应时间，不要覆盖该交互。
 - 进入行情复盘页面并完成首屏 K 线加载后，键盘 `ArrowRight` 必须可以直接开始或推进自由回放，不要求先点击图表、工具栏或回放按钮获取焦点。
 - 尚未进入回放时，首次按 `ArrowRight` 应以图表当前定位时间为起点进入自由回放；已有回放上下文时，每次按键推进下一根 K 线。焦点位于输入框、文本域或下拉框时不得触发该快捷键。
-- 共享图表指标为 EMA 20 / 60 / 120，由 `EmaIndicators.tsx` 管理三条线与十字线数值，图例支持逐条/全部显隐及折叠，偏好按 perpetual/cfd/position/bitlang 隔离保存。兼容旧 `showEma20`，不得记忆加载或错误状态。显隐只更改系列 visible，不重建图表、不恢复旧视口；图例避让 OHLC 读数与悬浮画图工具栏，交互不得误触回放或画图。
-- EMA 仅计算调用方传入的已揭示 K 线；追加增量计算，回退/历史更正/裁切重算，十字线取值为 O(1) 时间查询。美股单日预热使用此前常规时段同周期K线，目标120根、最多10个交易时段，兼容半日；缺失不跳过凑数，不含当日未来、盘前或盘后。预热线只作为种子，不向图表新增时间点，12000根活动图表上限继续生效。
+- 共享图表使用 TradeCanvas 的 ChartWidget、原生指标选择器、图例、画图栏和对象树。默认使用 TradeCanvas defineIndicator 和 ta.ema 的 EMA 20 / 60 / 120 均线组，整组显隐。使用 getIndicatorSetup 和 applyIndicatorSetup 按 perpetual/cfd/position/bitlang 分别记忆指标，兼容旧 EMA 配置。不要将图表全量布局跨品种恢复。
+- CFD 回放跨缺口时通过 `/api/cfd/verify-gap` 按两端开盘时间核验。仅当 Gate 返回两端且中间无报价时放行，空响应、缺少端点或请求失败均不能判定为休市。缓存中的已查询范围不等于已确认休市。
+- 指标只使用已揭示 K 线，美股单日可包含图上前一交易日的常规时段，不含当日未来、盘前或盘后。12000 根活动图表上限继续生效。
 
 ### 3.4 画图
 
@@ -102,7 +103,7 @@ Python 后端是纯 API 服务。禁止恢复项目目录静态文件服务；�
 - **Bit浪浪实盘分析**画图通过 `/api/bitlang-review/drawings` 按交割单 `trade_id` 持久化，写入 `bitlang_trade_drawings`；list **不按周期过滤**，切换周期仍加载该笔全部画线；切换交易后加载对应交易的画线。后端不要求交割单行存在于 SQLite。
 - 三套画图表禁止混写。前端封装分别走 `drawing-api.ts` / `position-review-api.ts` / `bitlang-review-api.ts`。
 - CFD 画图独立走 `/api/cfd/drawings` 与 `cfd-drawing-api.ts`，写入 `cfd_drawings`；按品种隔离，list 不按周期过滤，支持撤销/重做；禁止写入前三套表。
-- 全球市场策略审批深链使用 `?tab=cfd&symbol=…&t=…` 启动自由复盘，审批价位临时显示为水平线；仅在手动「保存本次复盘」时随独立档案保存。
+- 交易计划深链使用 `?tab=cfd&symbol=…&t=…` 进入全球市场，或用 `tab=review` 进入 Bybit USDT 永续行情复盘。Bybit 行情复盘、公共画线及档案接受目录内或已有缓存的有效合约，打开深链无需写入 `custom_symbols`。链接打开自由复盘，入场点与价位临时展示，价位线仅在手动「保存本次复盘」时随独立档案保存。展示计划时停用模拟交易。
 - 视频发布时间标记和交易/仓位开平仓标记属于 System Marker，禁止写入任何 drawings 表。
 - 不要把 Bit浪浪交割单、仓位复盘同步仓位与模拟交易混为一类。
 
@@ -215,11 +216,12 @@ Python 后端是纯 API 服务。禁止恢复项目目录静态文件服务；�
 | `workspace_config.py` | Gate/Bitget 邀请链接：defaults、local、env、设置页覆盖 |
 | `web/src/app/AppShell.tsx` | 五个工作台导航、主题和连接状态 |
 | `web/src/chart/ChartCanvas.tsx` | K 线、成交量、视口、十字线和边界加载 |
-| `web/src/chart/EmaIndicators.tsx` / `ema.ts` / `ema-preferences.ts` | EMA 20/60/120 的增量计算、显隐、十字线值与分工作台偏好 |
-| `web/src/chart/EmaIndicatorLegend.tsx` | 指标图例、逐条/全部显隐、折叠与画图工具栏避让 |
+| `web/src/chart/chart-view.ts` | TradeCanvas ChartWidget、坐标、视口与只读标记 |
+| `web/src/chart/review-indicators.ts` | 原生指标模板恢复、分工作台偏好和复盘价格范围 |
+| `web/src/chart/native-drawings.ts` | 旧画线读取、原生画线事件与存储 ID 映射，原生参数保存在 options.tradeCanvas |
 | `web/src/chart/chart-time.ts` | 毫秒/秒边界转换和北京时间格式化 |
 | `web/src/features/review-workspace/ChartWorkspace.tsx` | 行情与视频复盘组合 |
-| `web/src/features/review-workspace/useDrawingWorkspace.ts` | server/memory/position/bitlang/cfd 五种画图模式 |
+| `web/src/features/review-workspace/useDrawingWorkspace.ts` | server/memory/position/bitlang/cfd/session 画线持久化和写入队列 |
 | `web/src/features/bitlang/BitlangTradeWorkspace.tsx` | 交割单列表、筛选、K 线/看板切换和按交易持久化画图 |
 | `web/src/features/bitlang/BitlangTradeChart.tsx` | 交割单图表、复制图表、按交易持久化画图 |
 | `web/src/features/bitlang/BitlangTradePanel.tsx` | 复盘详情：概览、原始备注、本机笔记与标签 |

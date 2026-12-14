@@ -1,10 +1,9 @@
 import { useEffect, useRef } from 'react';
 import type { Candlestick } from '@/domain/candle';
-import type { IChartApi, ISeriesApi } from 'lightweight-charts';
+import type { ChartView } from '@/chart/chart-view';
 
 interface CandleCountdownOverlayProps {
-  chart: IChartApi;
-  series: ISeriesApi<'Candlestick'>;
+  chart: ChartView;
   candle: Candlestick;
   remainingMs: number;
   themeMode: 'dark' | 'light';
@@ -35,7 +34,6 @@ function formatRemainingTime(remainingMs: number): string {
 /** Shows replay-time remaining duration beside the current price scale. */
 export function CandleCountdownOverlay({
   chart,
-  series,
   candle,
   remainingMs,
   themeMode,
@@ -55,7 +53,7 @@ export function CandleCountdownOverlay({
       const currentLabel = labelRef.current;
       if (!currentLabel) return;
 
-      const priceY = series.priceToCoordinate(candleRef.current.close);
+      const priceY = chart.priceToCoordinate(candleRef.current.close);
       const paneHeight = chart.paneSize().height;
       const hostWidth = host.clientWidth;
       if (
@@ -72,7 +70,7 @@ export function CandleCountdownOverlay({
 
       const labelWidth = currentLabel.offsetWidth;
       const labelHeight = currentLabel.offsetHeight;
-      const priceScaleLeft = chart.timeScale().width();
+      const priceScaleLeft = chart.width();
       const left = Math.min(
         priceScaleLeft + 4,
         hostWidth - labelWidth - 2
@@ -92,9 +90,7 @@ export function CandleCountdownOverlay({
     const resizeObserver = new ResizeObserver(schedulePositionUpdate);
 
     resizeObserver.observe(host);
-    chart.timeScale().subscribeVisibleLogicalRangeChange(schedulePositionUpdate);
-    chart.timeScale().subscribeSizeChange(schedulePositionUpdate);
-    series.subscribeDataChanged(schedulePositionUpdate);
+    chart.subscribeVisibleLogicalRangeChange(schedulePositionUpdate);
     // Price-axis dragging changes the vertical coordinate without emitting a
     // time-scale event, so pointer movement also refreshes the anchor.
     host.addEventListener('pointermove', schedulePositionUpdate, {
@@ -105,16 +101,14 @@ export function CandleCountdownOverlay({
 
     return () => {
       resizeObserver.disconnect();
-      chart.timeScale().unsubscribeVisibleLogicalRangeChange(
+      chart.unsubscribeVisibleLogicalRangeChange(
         schedulePositionUpdate
       );
-      chart.timeScale().unsubscribeSizeChange(schedulePositionUpdate);
-      series.unsubscribeDataChanged(schedulePositionUpdate);
       host.removeEventListener('pointermove', schedulePositionUpdate);
       host.removeEventListener('wheel', schedulePositionUpdate);
       if (frame !== null) window.cancelAnimationFrame(frame);
     };
-  }, [chart, series, candle.close, remainingMs]);
+  }, [chart, candle.close, remainingMs]);
 
   const isUpCandle = candle.close >= candle.open;
   const color = isUpCandle ? '#089981' : '#f23645';

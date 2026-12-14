@@ -1,4 +1,4 @@
-import type { LogicalRange } from 'lightweight-charts';
+import type { LogicalRange } from './chart-view';
 
 export function shouldLoadEarlierByLogicalRange(
   logicalRange: LogicalRange | null,

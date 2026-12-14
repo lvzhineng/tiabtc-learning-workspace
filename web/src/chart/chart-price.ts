@@ -1,4 +1,3 @@
-import type { PriceFormatCustom } from 'lightweight-charts';
 import type { Candlestick } from '@/domain/candle';
 
 export const MIN_PRICE_PRECISION = 2;
@@ -86,6 +85,8 @@ export function candlePricePrecision(candles: Candlestick[]): number {
   return pricePrecision(candlePrices(candles));
 }
 
+const priceFormatters = new Map<number, Intl.NumberFormat>();
+
 export function formatPrice(
   value: number | null | undefined,
   precision = pricePrecision([value])
@@ -102,13 +103,15 @@ export function formatPrice(
   ) {
     digits += 1;
   }
-  return new Intl.NumberFormat('zh-CN', {
-    minimumFractionDigits: digits,
-    maximumFractionDigits: digits,
-  }).format(value);
+  let formatter = priceFormatters.get(digits);
+  if (!formatter) {
+    formatter = new Intl.NumberFormat('zh-CN', { minimumFractionDigits: digits, maximumFractionDigits: digits });
+    priceFormatters.set(digits, formatter);
+  }
+  return formatter.format(value);
 }
 
-export function candlePriceFormat(candles: Candlestick[], precisionOverride?: number): PriceFormatCustom {
+export function candlePriceFormat(candles: Candlestick[], precisionOverride?: number) {
   const precision = precisionOverride !== undefined && Number.isInteger(precisionOverride)
     && precisionOverride >= 0 && precisionOverride <= MAX_PRICE_PRECISION
     ? precisionOverride : candlePricePrecision(candles);
@@ -116,6 +119,6 @@ export function candlePriceFormat(candles: Candlestick[], precisionOverride?: nu
   return {
     type: 'custom',
     minMove,
-    formatter: (price) => formatPrice(price, precision),
+    formatter: (price: number) => formatPrice(price, precision),
   };
 }

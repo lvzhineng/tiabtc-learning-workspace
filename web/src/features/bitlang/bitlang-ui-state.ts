@@ -39,6 +39,7 @@ export type BitlangUiState = {
   showMoreFilters: boolean;
   sessionBands: TradingSession[];
   showWeekendBands: boolean;
+  showOtherTrades: boolean;
   page: number;
   selectedId: string;
   viewMode: 'chart' | 'dashboard';
@@ -96,6 +97,7 @@ export function loadBitlangUiState(): BitlangUiState {
     showMoreFilters: storedBoolean(stored.showMoreFilters, false),
     sessionBands: storedTradingSessions(stored),
     showWeekendBands: storedBoolean(stored.showWeekendBands, false),
+    showOtherTrades: storedBoolean(stored.showOtherTrades, true),
     page: storedInteger(stored.page, 1, 1),
     selectedId: storedString(stored.selectedId, '', undefined, 128),
     viewMode: storedString(stored.viewMode, 'chart', [

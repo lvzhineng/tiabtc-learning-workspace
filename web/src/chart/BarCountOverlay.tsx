@@ -1,16 +1,13 @@
 import { useEffect, useRef } from 'react';
 import type { Candlestick } from '@/domain/candle';
 import type { ReviewTimeframe } from '@/domain/timeframe';
-import type { IChartApi, ISeriesApi } from 'lightweight-charts';
+import type { ChartView } from '@/chart/chart-view';
 import {
   timeframeMs,
-  timestampMsToUtcTimestamp,
-  utcTimestampToTimestampMs,
 } from '@/chart/chart-time';
 
 type Props = {
-  chart: IChartApi;
-  series: ISeriesApi<'Candlestick'>;
+  chart: ChartView;
   /** Only candles already revealed by replay should be passed here. */
   candles: Candlestick[];
   interval: ReviewTimeframe;
@@ -49,7 +46,6 @@ function upperBound(candles: Candlestick[], timestampMs: number): number {
  */
 export function BarCountOverlay({
   chart,
-  series,
   candles,
   interval,
   sessionStartMs,
@@ -81,7 +77,7 @@ export function BarCountOverlay({
 
     let disposed = false;
     let frame: number | null = null;
-    const timeScale = chart.timeScale();
+    const timeScale = chart;
 
     const paint = () => {
       frame = null;
@@ -111,12 +107,12 @@ export function BarCountOverlay({
       let startIndex = 0;
       let endIndex = currentCandles.length;
       if (visibleRange) {
-        const fromMs = utcTimestampToTimestampMs(visibleRange.from);
-        const toMs = utcTimestampToTimestampMs(visibleRange.to);
+        const fromMs = visibleRange.from;
+        const toMs = visibleRange.to;
         startIndex = lowerBound(currentCandles, fromMs);
         endIndex = upperBound(currentCandles, toMs);
       } else if (visibleLogicalRange) {
-        // Fallback for the first frame before Lightweight Charts resolves a
+        // Fallback for the first frame before TradeCanvas resolves a
         // time range. The chart series and candles share their data ordering.
         startIndex = Math.max(0, Math.floor(visibleLogicalRange.from) - 1);
         endIndex = Math.min(
@@ -154,9 +150,9 @@ export function BarCountOverlay({
         if (barNumber <= 0 || barNumber % countEvery !== 0) continue;
 
         const x = timeScale.timeToCoordinate(
-          timestampMsToUtcTimestamp(candle.timestampMs)
+          candle.timestampMs
         );
-        const lowY = series.priceToCoordinate(candle.low);
+        const lowY = chart.priceToCoordinate(candle.low);
         if (
           x === null ||
           lowY === null ||
@@ -212,8 +208,6 @@ export function BarCountOverlay({
     const resizeObserver = new ResizeObserver(schedulePaint);
     resizeObserver.observe(host);
     timeScale.subscribeVisibleLogicalRangeChange(schedulePaint);
-    timeScale.subscribeSizeChange(schedulePaint);
-    series.subscribeDataChanged(schedulePaint);
     // Price-axis dragging changes label Y coordinates without changing the
     // visible time range.
     host.addEventListener('pointermove', schedulePaint, { passive: true });
@@ -225,8 +219,6 @@ export function BarCountOverlay({
       schedulePaintRef.current = null;
       resizeObserver.disconnect();
       timeScale.unsubscribeVisibleLogicalRangeChange(schedulePaint);
-      timeScale.unsubscribeSizeChange(schedulePaint);
-      series.unsubscribeDataChanged(schedulePaint);
       host.removeEventListener('pointermove', schedulePaint);
       host.removeEventListener('wheel', schedulePaint);
       if (frame !== null) {
@@ -234,7 +226,7 @@ export function BarCountOverlay({
         frame = null;
       }
     };
-  }, [chart, series]);
+  }, [chart]);
 
   useEffect(() => {
     schedulePaintRef.current?.();

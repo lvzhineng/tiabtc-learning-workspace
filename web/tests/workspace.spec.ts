@@ -28,6 +28,7 @@ test.afterEach(async ({ page }) => {
 });
 
 async function mockApi(page: Page, requests: string[] = []) {
+  const sessions = new Map<string, ReviewSession>();
   await page.route('**/bitlang-trades.json', (route) => route.fulfill({ json: { source: 'fixture', generatedAt: new Date(base).toISOString(), trades } }));
   await page.route('**/videos.json*', (route) => route.fulfill({ json: [] }));
   await page.route(/\/api\//, async (route) => {
@@ -39,7 +40,20 @@ async function mockApi(page: Page, requests: string[] = []) {
       symbols: (path.includes('cfd') ? ['XAUUSD', 'EURJPY', 'NAS100'] : ['BTCUSDT']).map((symbol) => ({ symbol, name: symbol })),
     };
     else if (path === '/api/chart/config') response = { offlineMode: false };
-    else if (path === '/api/paper-trades') response = { trades: [] };
+    else if (path === '/api/review-sessions' && request.method() === 'POST') {
+      const draft = request.postDataJSON();
+      const id = 'fixture-' + draft.market;
+      const record = { ...draft, id, symbol: draft.state.symbol, drawingCount: 0, createdAt: '', updatedAt: '' };
+      sessions.set(id, record);
+      response = record;
+    } else if (path === '/api/review-sessions') {
+      response = { sessions: [...sessions.values()].filter((item) => item.market === params.get('market')) };
+    } else if (path.startsWith('/api/review-sessions/fixture-') && !path.endsWith('/drawings')) {
+      const id = path.split('/').at(-1)!;
+      const record = sessions.get(id)!;
+      if (request.method() === 'PUT') Object.assign(record, request.postDataJSON());
+      response = record;
+    }
     else if (path === '/api/state') response = { records: {} };
     else if (path === '/api/videos/source') response = { url: '', total: 0 };
     else if (path === '/api/settings') response = { invites: { gate: '', bitget: '' } };
@@ -111,26 +125,124 @@ window.__vite_plugin_react_preamble_installed__ = true;
   expect(Number(await state.getAttribute('data-count'))).toBeLessThanOrEqual(12_000);
 });
 
-test('ArrowRight starts replay, bookmarks restore in their market and CFD has no paper requests', async ({ page }) => {
+test('TradeCanvas replay starts with ArrowRight, isolates bookmarks and never requests paper trading', async ({ page }) => {
   const requests: string[] = [];
   await mockApi(page, requests);
   await page.goto('/?tab=review');
-  await expect(page.getByRole('button', { name: '添加时间书签' })).toBeEnabled();
+  const chart = page.locator('[data-chart-engine="tradecanvas"] canvas').first();
+  await expect(chart).toBeVisible();
+  await expect(page.locator('.chart-readout-bar')).toContainText('Vol:');
+  await expect(page.getByRole('button', { name: /模拟交易/ })).toHaveCount(0);
   await page.keyboard.press('ArrowRight');
   await expect(page.getByText('自由复盘', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: '指标', exact: true }).click();
+  await page.getByRole('searchbox').fill('RSI');
+  await page.getByText('Relative Strength Index', { exact: true }).click();
+  await page.keyboard.press('Escape');
+  const rsi = page.getByRole('button', { name: '设置 RSI 14', exact: true });
+  await expect(rsi).toHaveCount(1);
+  await page.locator('.review-toolbar-more summary').click();
   await page.getByRole('button', { name: '添加时间书签' }).click();
   await expect(page.getByLabel('回放时间书签').locator('option')).toHaveCount(2);
   await page.reload();
   await expect(page.getByLabel('回放时间书签').locator('option')).toHaveCount(2);
+  await expect(rsi).toHaveCount(1);
+  expect(requests).not.toContain('/api/paper-trades');
   await page.getByRole('button', { name: '全球市场', exact: true }).click();
   requests.length = 0;
+  await page.mouse.move(800, 450);
+  await page.locator('.review-toolbar-more summary').click();
   await expect(page.getByRole('button', { name: '添加时间书签' })).toBeEnabled();
   await expect(page.getByLabel('回放时间书签').locator('option')).toHaveCount(1);
+  await expect(rsi).toHaveCount(0);
   await expect(page.getByRole('button', { name: /模拟交易/ })).toHaveCount(0);
   await expect(page.getByText('成交量', { exact: true })).toHaveCount(0);
   expect(requests).not.toContain('/api/paper-trades');
+  await page.locator('.review-toolbar-more summary').click();
+  await page.getByRole('application').hover();
   await page.keyboard.press('ArrowRight');
   await expect(page.getByText('自由复盘', { exact: true })).toBeVisible();
+});
+
+test('CFD replay verifies a gap before revealing a repaired bar or crossing a confirmed break', async ({ page }) => {
+  await mockApi(page);
+  const start = Date.parse('2026-12-09T01:30:00+08:00');
+  const bar = (i: number) => ({ timestamp: start + i * 300_000, open: 100, high: 105, low: 99, close: 101 });
+  const candles = [...Array.from({ length: 200 }, (_, i) => bar(i - 199)), bar(2), bar(15), bar(16)];
+  await page.route('**/api/cfd/candles?*', route => route.fulfill({ json: { candles } }));
+  let checks = 0;
+  await page.route('**/api/cfd/verify-gap?*', route => {
+    const params = new URL(route.request().url()).searchParams;
+    checks++;
+    expect(Number(params.get('left'))).toBe(bar(checks < 3 ? 0 : 2).timestamp);
+    expect(Number(params.get('right'))).toBe(bar(checks < 3 ? 2 : 15).timestamp);
+    return route.fulfill({ json: { confirmedBreak: checks === 3, candles: checks === 2 ? [bar(1)] : [] } });
+  });
+  await page.goto('/?tab=cfd&symbol=NAS100&interval=5&t=' + start);
+  const controls = page.locator('.free-replay-controls');
+  await expect(controls).toContainText('当前 K 线: 2026-12-09 01:30');
+  await page.keyboard.press('ArrowRight');
+  await expect(page.locator('.review-banner-error')).toContainText('回放已暂停');
+  await expect(controls).toContainText('01:30');
+  for (const time of ['01:35', '01:40', '02:45']) {
+    await page.keyboard.press('ArrowRight');
+    await expect(controls).toContainText(time);
+  }
+  expect(checks).toBe(3);
+  await page.keyboard.press('ArrowLeft');
+  await expect(controls).toContainText('01:40');
+});
+
+test('Bybit replay checks both edges of a claimed cache gap and never treats it as a break', async ({ page }) => {
+  await mockApi(page);
+  const bar = (i: number) => ({ timestamp: base + i * 900_000, open: 100, high: 105, low: 99, close: 101, volume: 10 });
+  let checks = 0;
+  await page.route('**/api/chart/candles?*', route => {
+    const params = new URL(route.request().url()).searchParams;
+    if (params.has('cutoff')) {
+      expect(Number(params.get('after'))).toBe(base - 1);
+      expect(Number(params.get('cutoff'))).toBe(bar(2).timestamp);
+      checks++;
+      return route.fulfill({ json: { candles: checks === 1 ? [bar(0), bar(2)] : [bar(0), bar(1), bar(2)] } });
+    }
+    const candles = Array.from({ length: 300 }, (_, i) => i - 200).filter(i => i !== 1).map(bar);
+    return route.fulfill({ json: { candles } });
+  });
+  await page.goto('/?tab=review&symbol=BTCUSDT&interval=15&t=' + base);
+  const controls = page.locator('.free-replay-controls');
+  await expect(controls).toContainText('当前 K 线: 2024-01-01 08:00');
+  await page.keyboard.press('ArrowRight');
+  await expect(page.locator('.review-banner-error')).toContainText('回放已暂停');
+  await expect(controls).toContainText('08:00');
+  await page.keyboard.press('ArrowRight');
+  await expect(controls).toContainText('08:15');
+  expect(checks).toBe(2);
+});
+
+test('the legacy EMA trio becomes one native toggle, preserving other indicators and visibility', async ({ page }) => {
+  await mockApi(page);
+  await page.addInitScript(() => {
+    const key = 'tiabtc-tradecanvas-indicators-perpetual-v1';
+    if (!localStorage.getItem(key)) localStorage.setItem(key, JSON.stringify({ indicators: [
+      ...[20, 60, 120].map(period => ({ id: 'ema', instanceId: 'ema-' + period, params: { period, source: 'close' },
+        style: { colors: ['#137abc'], lineWidths: [3] } })),
+      { id: 'rsi', instanceId: 'rsi-1', params: { period: 14 } },
+    ] }));
+  });
+  await page.goto('/?tab=review');
+  const toggle = (action: string) => page.getByRole('button', { name: action + ' EMA 20 60 120', exact: true });
+  const legend = page.getByRole('button', { name: 'EMA 20 60 120', exact: true });
+  await legend.hover();
+  await toggle('隐藏').click();
+  await expect(toggle('显示')).toHaveCount(1);
+  await page.reload();
+  await expect(toggle('显示')).toHaveCount(1);
+  await expect(page.getByRole('button', { name: '设置 RSI 14', exact: true })).toHaveCount(1);
+  await legend.hover();
+  await toggle('显示').click();
+  await expect(toggle('隐藏')).toHaveCount(1);
+  const saved = await page.evaluate(() => JSON.parse(localStorage.getItem('tiabtc-tradecanvas-indicators-perpetual-v1')!));
+  expect(saved.indicators[0].style.colors).toEqual(['#137abc', '#137abc', '#137abc']);
 });
 
 test('Gate CFD approval links pause at the entry bar, keep levels read-only and reset on navigation', async ({ page }) => {
@@ -154,15 +266,22 @@ test('Gate CFD approval links pause at the entry bar, keep levels read-only and 
   const entryLink = '/?tab=cfd&symbol=EURJPY&t=2026-11-23T06:25:00%2B08:00&side=short&entry=173.84&sl=174.11407142857144&tp=173.735&id=01';
   const controls = page.locator('.free-replay-controls');
   const chartReadout = page.locator('.chart-readout-bar');
-  const labels = page.locator('.chart-drawing-overlay text');
+  const labels = page.locator('.chart-drawing-overlay text[pointer-events="none"]');
+  const entryMarker = page.getByRole('img', { name: '做空入场 · 173.84' });
   await page.goto(entryLink);
   await expect(page.getByRole('button', { name: '全球市场品种' })).toContainText('EURJPY');
   await expect(page.getByRole('button', { name: '5m', exact: true })).toHaveClass('active');
   await expect(controls).toContainText('当前 K 线: 2026-11-23 06:25');
   await expect(chartReadout).toContainText('2026-11-23 06:25');
-  await expect(labels).toHaveText(['入场', '止损', '止盈 2R']);
+  await expect(labels).toHaveText(['入场', '止损', '止盈']);
   await expect(labels.first().locator('..')).toHaveAttribute('pointer-events', 'none');
+  await expect(page.getByRole('region', { name: '交易计划' })).toContainText('173.84');
+  await expect(entryMarker.locator('circle')).toBeVisible();
+  await expect(entryMarker.locator('line')).toHaveAttribute('y2', /^[1-9]\d*$/);
   await page.keyboard.press('ArrowRight');
+  await expect(controls).toContainText('当前 K 线: 2026-11-23 06:30');
+  await page.getByRole('button', { name: '定位入场' }).click();
+  await expect(entryMarker.locator('circle')).toBeVisible();
   await expect(controls).toContainText('当前 K 线: 2026-11-23 06:30');
   await page.reload();
   await expect(controls).toContainText('当前 K 线: 2026-11-23 06:25');
@@ -175,8 +294,12 @@ test('Gate CFD approval links pause at the entry bar, keep levels read-only and 
   await page.goto(`/?tab=cfd&symbol=NAS100&interval=15&t=${base}&swing=110&id=02`);
   await expect(page.getByRole('button', { name: '15m', exact: true }).last()).toHaveClass('active');
   await expect(labels).toHaveText(['波段目标']);
+  const timeMarker = page.getByRole('img', { name: '入场时间', exact: true });
+  await expect(timeMarker).toBeVisible();
+  await expect(timeMarker.locator('circle')).toHaveCount(0);
   await page.getByRole('button', { name: '1h', exact: true }).click();
   await expect(labels).toHaveCount(0);
+  await expect(timeMarker).toHaveCount(0);
   await expect(page).toHaveURL(/\?tab=cfd$/);
   await page.goto(entryLink);
   await expect(labels).toHaveCount(3);
@@ -189,6 +312,58 @@ test('Gate CFD approval links pause at the entry bar, keep levels read-only and 
   expect(relevantRequests.every((request) => request.startsWith('GET '))).toBe(true);
 });
 
+test('Bybit approval opens an unregistered perpetual, reveals the entry bar and isolates market data', async ({ page }) => {
+  const paths: string[] = [];
+  await mockApi(page, paths);
+  await page.route('**/api/chart/candles?*', (route) => {
+    if (new URL(route.request().url()).searchParams.get('symbol') === 'UNKNOWNUSDT') {
+      return route.fulfill({ status: 400, json: { error: 'Bybit USDT 永续目录中没有 UNKNOWNUSDT' } });
+    }
+    return route.fallback();
+  });
+  const symbolWrites: string[] = [];
+  const candleSymbols: string[] = [];
+  page.on('request', (request) => {
+    const url = new URL(request.url());
+    if (url.pathname === '/api/symbols' && request.method() !== 'GET') symbolWrites.push(request.method());
+    if (url.pathname === '/api/chart/candles') {
+      const symbol = url.searchParams.get('symbol') ?? '';
+      candleSymbols.push(symbol);
+    }
+  });
+  await page.goto(`/?tab=review&symbol=LTCUSDT&interval=15&t=${base}&side=long&entry=100.5&sl=99.4&tp=101.5`);
+  await expect(page.getByRole('region', { name: '交易计划' })).toContainText('Bybit USDT 永续');
+  await expect(page.getByRole('img', { name: '做多入场 · 100.5' }).locator('circle')).toBeVisible();
+  await expect(page.getByRole('button', { name: '15m', exact: true })).toHaveClass('active');
+  const controls = page.locator('.free-replay-controls');
+  await expect(controls).toContainText('当前 K 线: 2024-01-01 08:00');
+  await page.keyboard.press('ArrowRight');
+  await expect(controls).toContainText('当前 K 线: 2024-01-01 08:15');
+  expect(paths).not.toContain('/api/cfd/candles');
+  expect(paths).not.toContain('/api/paper-trades');
+  expect(candleSymbols).toContain('LTCUSDT');
+
+  await page.reload();
+  await expect(controls).toContainText('当前 K 线: 2024-01-01 08:00');
+  await page.locator('.app-header-reveal').hover({ force: true });
+  await page.getByRole('button', { name: '全球市场', exact: true }).click();
+  await expect(page).toHaveURL(/\?tab=cfd$/);
+  await expect(page.getByRole('region', { name: '交易计划' })).toHaveCount(0);
+  await page.locator('.app-header-reveal').hover({ force: true });
+  await page.getByRole('button', { name: '行情复盘', exact: true }).click();
+  await expect(controls).toContainText('当前 K 线: 2024-01-01 08:00');
+  await page.locator('.review-setup-banner').hover();
+  await page.getByRole('button', { name: '1h', exact: true }).click();
+  await expect(page).toHaveURL(/\?tab=review$/);
+  await expect(page.getByRole('region', { name: '交易计划' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'LTCUSDT', exact: true })).toBeVisible();
+
+  await page.goto(`/?tab=review&symbol=UNKNOWNUSDT&t=${base}&entry=100`);
+  await expect(page.getByText(/Bybit USDT 永续目录中没有 UNKNOWNUSDT/)).toBeVisible();
+  await expect(page).toHaveURL(/symbol=UNKNOWNUSDT/);
+  expect(symbolWrites).toEqual([]);
+});
+
 test('CFD approval errors stay in Global Markets and video links keep their own context', async ({ page }) => {
   await mockApi(page);
   await page.goto('/?tab=cfd');
@@ -196,6 +371,13 @@ test('CFD approval errors stay in Global Markets and video links keep their own 
   await expect(page.getByRole('button', { name: '1h', exact: true })).toHaveClass('active');
   await page.goto('/?tab=cfd&symbol=EURJPY&t=invalid');
   await expect(page.getByText(/策略审批链接的入场时间无效/)).toBeVisible();
+  await page.clock.setFixedTime(new Date(base + 2_000));
+  await page.goto(`/?tab=cfd&symbol=NAS100&t=${base}&entry=100`);
+  await expect(page.getByText(/入场时间暂无对应的 Gate CFD K 线/)).toBeVisible();
+  await expect(page.getByRole('region', { name: '交易计划' })).toContainText('100');
+  await expect(page.getByRole('img', { name: '计划入场 · 100', exact: true }).locator('circle')).toHaveAttribute('fill', '#fff');
+  await expect(page.getByRole('img', { name: '入场 · 100', exact: true })).toHaveCount(0);
+  await expect(page.locator('.free-replay-controls')).toContainText('当前 K 线: 2024-01-01 07:55');
   await page.goto(`/?tab=cfd&symbol=UNKNOWN&t=${base}`);
   await expect(page.getByText(/Gate CFD 品种目录中没有 UNKNOWN/)).toBeVisible();
   await expect(page.getByRole('button', { name: '全球市场品种' })).toContainText('XAUUSD');
@@ -234,8 +416,8 @@ test('explicitly saving a CFD approval creates an independent archive with the t
     if (request.method() !== 'GET' && new URL(request.url()).pathname === '/api/cfd/drawings') publicDrawingWrites.push(request.method());
   });
   await page.goto(`/?tab=cfd&symbol=XAUUSD&t=${base}&entry=100&sl=99&tp=102`);
-  const labels = page.locator('.chart-drawing-overlay text');
-  await expect(labels).toHaveText(['入场', '止损', '止盈 2R']);
+  const labels = page.locator('.chart-drawing-overlay text[pointer-events="none"]');
+  await expect(labels).toHaveText(['入场', '止损', '止盈']);
   expect(archivePosts).toHaveLength(0);
   await page.getByText('复盘档案', { exact: true }).click();
   await page.getByRole('button', { name: '保存本次复盘' }).click();
@@ -246,10 +428,51 @@ test('explicitly saving a CFD approval creates an independent archive with the t
     startTimeMs: base - 6 * 3_600_000, cursorTimeMs: base + intervals['5'], speed: 1,
   } } });
   expect(drawings.filter((drawing) => drawing.toolType === 'HorizontalLine').map((drawing) => drawing.options.text))
-    .toEqual(['入场', '止损', '止盈 2R']);
+    .toEqual(['入场', '止损', '止盈']);
   await page.reload();
-  await expect(labels).toHaveText(['入场', '止损', '止盈 2R']);
+  await checkDrawingTree(page, ['画线 global', '入场', '止损', '止盈']);
   expect(publicDrawingWrites).toHaveLength(0);
+});
+
+async function checkDrawingTree(page: Page, names: string[]) {
+  const toggle = page.getByRole('button', { name: '对象', exact: true });
+  await toggle.click();
+  const rows = page.locator('.tcw-tree-row[data-drawing-id]');
+  await expect(rows).toHaveCount(names.length);
+  for (const name of names) await expect(rows.filter({ hasText: name })).toHaveCount(1);
+  await toggle.click();
+}
+
+test('Bitlang toggles all same-symbol trades independently of list filters and remembers the choice', async ({ page }) => {
+  const requests: string[] = [];
+  await mockApi(page, requests);
+  await page.route('**/bitlang-trades.json', route => route.fulfill({ json: {
+    source: 'fixture', generatedAt: new Date(base).toISOString(),
+    trades: [trades[0], { ...trades[1], instrument: 'ETH-USDT-SWAP' }, trades[2]],
+  } }));
+  await page.goto('/?tab=bitlang');
+  const pending = page.getByRole('button', { name: '待复盘', exact: true });
+  await pending.click();
+  await expect(page.locator('.bitlang-trade-row')).toHaveCount(1);
+  const toggle = page.getByRole('button', { name: /^(显示|隐藏)其他交易$/ });
+  await expect(toggle).toHaveAttribute('title', /BTCUSDT 的其他 1 笔交易/);
+  await expect(toggle).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByRole('button', { name: '导出复盘卡片' })).toBeEnabled();
+  requests.length = 0;
+  await toggle.click();
+  await expect(toggle).toHaveText('显示其他交易');
+  expect(requests.filter(path => path.endsWith('/drawings') || path.endsWith('/candles'))).toEqual([]);
+  await page.reload();
+  await expect(toggle).toHaveAttribute('aria-pressed', 'false');
+  await page.getByRole('button', { name: '1h', exact: true }).click();
+  await expect(toggle).toHaveText('显示其他交易');
+  await pending.click();
+  await page.locator(`[data-review-id="${tradeId(2)}"]`).click();
+  await expect(toggle).toHaveCount(0);
+  await page.locator(`[data-review-id="${tradeId(1)}"]`).click();
+  await expect(toggle).toHaveText('显示其他交易');
+  await toggle.click();
+  await expect(toggle).toHaveText('隐藏其他交易');
 });
 
 test('pending review filter persists; exports saved notes and drawing scopes survive timeframe changes', async ({ page }) => {
@@ -265,8 +488,7 @@ test('pending review filter persists; exports saved notes and drawing scopes sur
   await expect(rows).toHaveCount(3);
   await page.locator(`[data-review-id="${tradeId(2)}"]`).click();
   await expect(page.getByRole('button', { name: '导出复盘卡片' })).toBeEnabled();
-  await page.getByTitle('画图图层对象树', { exact: true }).click();
-  await expect(page.locator('.tree-item-label')).toHaveText(`画线 ${tradeId(2)}`);
+  await checkDrawingTree(page, [`画线 ${tradeId(2)}`]);
   const downloadPromise = page.waitForEvent('download');
   await page.getByRole('button', { name: '导出复盘卡片' }).click();
   const download = await downloadPromise;
@@ -274,14 +496,11 @@ test('pending review filter persists; exports saved notes and drawing scopes sur
   expect(html).toContain('已保存复盘笔记'); expect(html).toContain('data:image/png;base64,'); expect(html).toContain('原始备注');
   await page.getByRole('button', { name: '1h', exact: true }).click();
   await expect(page.getByRole('button', { name: '导出复盘卡片' })).toBeEnabled();
-  await page.getByTitle('画图图层对象树', { exact: true }).click();
-  await expect(page.locator('.tree-item-label')).toHaveText(`画线 ${tradeId(2)}`);
+  await checkDrawingTree(page, [`画线 ${tradeId(2)}`]);
   await page.locator(`[data-review-id="${tradeId(1)}"]`).click();
-  await page.getByTitle('画图图层对象树', { exact: true }).click();
-  await expect(page.locator('.tree-item-label')).toHaveText(`画线 ${tradeId(1)}`);
-  await page.getByTitle('关闭对象树', { exact: true }).click();
+  await checkDrawingTree(page, [`画线 ${tradeId(1)}`]);
   await page.getByRole('button', { name: '看板', exact: true }).click();
-  await page.getByRole('button', { name: '近 7 天', exact: true }).click();
+  await page.getByRole('group', { name: '统计时间范围' }).getByRole('button', { name: '7 天', exact: true }).click();
   await expect(page.getByLabel('相邻时段对比')).toBeVisible();
 });
 
@@ -308,6 +527,7 @@ test('Gate CFD positions keep their market, drawings, currency and chart capabil
   });
   await page.goto('/?tab=positions');
   await page.getByRole('button', { name: 'Gate CFD', exact: true }).click();
+  await page.locator('select:has(option[value="7d"])').selectOption('all');
   await expect(page.locator('[data-review-id]')).toHaveCount(1);
   await expect(page.getByRole('button', { name: '导出复盘卡片' })).toBeEnabled();
   await expect(page.locator('.posrev-venue-badge')).toHaveText('K 线来源 Gate CFD');
@@ -315,9 +535,7 @@ test('Gate CFD positions keep their market, drawings, currency and chart capabil
   await chart.hover({ position: { x: 200, y: 150 } });
   await expect(page.locator('.bitlang-candle-readout')).toContainText('开');
   await expect(page.locator('.bitlang-candle-readout')).not.toContainText('量');
-  await page.getByTitle('画图图层对象树', { exact: true }).click();
-  await expect(page.locator('.tree-item-label')).toHaveText('画线 101');
-  await page.getByTitle('关闭对象树', { exact: true }).click();
+  await checkDrawingTree(page, ['画线 101']);
   for (const name of ['1m', '5m', '15m', '1h', '4h', '1d', '1w']) {
     await page.getByRole('button', { name, exact: true }).click();
     await expect(page.getByRole('button', { name: '导出复盘卡片' })).toBeEnabled();
@@ -331,8 +549,62 @@ test('Gate CFD positions keep their market, drawings, currency and chart capabil
   await page.getByRole('button', { name: '全部', exact: true }).click();
   await expect(page.locator('.posdash-balance-chip')).toContainText('500.00 USD');
   await expect(page.locator('.posdash-container')).toContainText('Gate CFD');
-  await expect(page.locator('.posdash-currency-unit').first()).toHaveText('USD');
+  await expect(page.locator('.posdash-currency-unit').filter({ hasText: /^USD$/ })).toBeVisible();
   expect(requests).not.toContain('/api/paper-trades');
+});
+
+test('Exness edge retry restores the original partial window without reloading the trade', async ({ page }) => {
+  await mockApi(page);
+  const entryTimeMs = Date.now() - 86_400_000;
+  const position = { ...positions[0], venue: 'exness', unifiedSymbol: 'BTCUSD', entryTimeMs,
+    exitTimeMs: entryTimeMs + 60_000, currency: 'USD' };
+  const marketKey = 'exness:fixture';
+  let tradeRequests = 0;
+  const earlierWindows: { before: string; retry: boolean }[] = [];
+  await page.route('**/api/position-review', (route) => route.fulfill({ json: {
+    configured: true, venues: { exness: true }, positions: [position], tags: [],
+    exnessMarket: { configured: true, currency: 'USD', marketKey },
+  } }));
+  await page.route('**/api/position-review/candles?*', async (route) => {
+    const params = new URL(route.request().url()).searchParams;
+    const step = intervals[params.get('interval') ?? '5'];
+    const before = params.get('before');
+    const retry = params.get('retry') === '1';
+    const rows = (start: number, count: number) => Array.from({ length: count }, (_, index) => ({
+      timestamp: start + index * step, open: 100, high: 102, low: 99, close: 101,
+    }));
+    const batch = { source: 'exness', candleVenue: marketKey, volumeAvailable: false };
+    if (params.has('after')) return route.fulfill({ json: { ...batch, candles: [] } });
+    if (!before) {
+      tradeRequests++;
+      const start = Math.floor(entryTimeMs / step) * step - 25 * step;
+      return route.fulfill({ json: { ...batch, candles: rows(start, 180) } });
+    }
+    earlierWindows.push({ before, retry });
+    if (retry) return route.fulfill({ json: { ...batch, candles: rows(Number(before) - 120 * step, 120) } });
+    if (earlierWindows.length === 1) return route.fulfill({ json: {
+      ...batch, candles: rows(Number(before) - 5 * step, 5), warning: 'Exness行情连接中断，请检查网络后重试',
+    } });
+    return route.fulfill({ json: { ...batch, candles: [] } });
+  });
+  await page.goto('/?tab=positions');
+  await expect(page.locator('.posrev-venue-badge')).toHaveText('K 线来源 Exness · Bid');
+  const warning = page.locator('.bitlang-chart-status.warning');
+  const chart = await page.locator('.chart-canvas-price-pane').boundingBox();
+  if (!chart) throw new Error('仓位图表未渲染');
+  await page.mouse.move(chart.x + 280, chart.y + 260);
+  await page.mouse.down();
+  await page.mouse.move(chart.x + 680, chart.y + 260, { steps: 8 });
+  await page.mouse.up();
+  await expect(warning).toContainText('Exness行情连接中断');
+  const initialTradeRequests = tradeRequests;
+  await warning.getByRole('button', { name: '重试' }).click();
+  await expect(warning).toHaveCount(0);
+  expect(earlierWindows.find((request) => request.retry)).toEqual({
+    before: earlierWindows[0].before, retry: true,
+  });
+  expect(tradeRequests).toBe(initialTradeRequests);
+  await expect(page.locator('.posrev-venue-badge')).toHaveText('K 线来源 Exness · Bid');
 });
 
 test('five entries, themes and position review queue/card/diagnostics remain usable', async ({ page }) => {
@@ -346,6 +618,7 @@ test('five entries, themes and position review queue/card/diagnostics remain usa
     await expect(page.getByRole('button', { name, exact: true })).toHaveClass(/active/);
   }
   const rows = page.locator('[data-review-id]');
+  await page.locator('select:has(option[value="7d"])').selectOption('all');
   await expect(rows).toHaveCount(3);
   await page.getByRole('button', { name: '待复盘', exact: true }).click();
   await expect(rows).toHaveCount(1);
@@ -358,6 +631,7 @@ test('five entries, themes and position review queue/card/diagnostics remain usa
   await page.getByRole('button', { name: '导出复盘卡片' }).click();
   const html = await readFile((await (await downloaded).path())!, 'utf8');
   expect(html).toContain('仓位已保存笔记'); expect(html).toContain('Gate BTCUSDT');
+  await page.locator('.app-header-dock').hover();
   await page.getByRole('button', { name: '切换到暗色主题', exact: true }).click();
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
   await page.getByRole('button', { name: '设置', exact: true }).click();

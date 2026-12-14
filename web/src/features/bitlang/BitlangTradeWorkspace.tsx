@@ -146,6 +146,7 @@ export function BitlangTradeWorkspace({
   const [showWeekendBands, setShowWeekendBands] = useState(
     initialUiState.showWeekendBands
   );
+  const [showOtherTrades, setShowOtherTrades] = useState(initialUiState.showOtherTrades);
   const [showDetails, setShowDetails] = useState(false);
   const [page, setPage] = useState(initialUiState.page);
   const [error, setError] = useState<string | null>(null);
@@ -351,6 +352,11 @@ export function BitlangTradeWorkspace({
     pageTrades.find((trade) => trade.id === selectedId) ||
     pageTrades[0] ||
     null;
+  // Filters and pagination select the focus trade, not the surrounding history.
+  const selectedSymbol = selectedTrade && bybitSymbol(selectedTrade.instrument);
+  const symbolTrades = useMemo(() => selectedSymbol && snapshot
+    ? snapshot.trades.filter(item => bybitSymbol(item.instrument) === selectedSymbol)
+    : [], [snapshot, selectedSymbol]);
 
   useEffect(() => {
     if (dataReady && page !== safePage) setPage(safePage);
@@ -374,6 +380,7 @@ export function BitlangTradeWorkspace({
       showMoreFilters,
       sessionBands,
       showWeekendBands,
+      showOtherTrades,
       page,
       selectedId,
       viewMode,
@@ -394,6 +401,7 @@ export function BitlangTradeWorkspace({
     showMoreFilters,
     sessionBands,
     showWeekendBands,
+    showOtherTrades,
     sortField,
     tagFilter,
     timeframe,
@@ -955,6 +963,9 @@ export function BitlangTradeWorkspace({
                 tagNames={selectedTrade.tagIds.map((id) => tags.find((tag) => tag.id === id)?.name || '').filter(Boolean)}
                 key={`${selectedTrade.id}:${bybitSymbol(selectedTrade.instrument)}:${effectiveTimeframe}`}
                 trade={selectedTrade}
+                symbolTrades={symbolTrades}
+                showOtherTrades={showOtherTrades}
+                onToggleOtherTrades={() => setShowOtherTrades(current => !current)}
                 timeframe={effectiveTimeframe}
                 themeMode={themeMode}
                 focusRevision={focusRevision}

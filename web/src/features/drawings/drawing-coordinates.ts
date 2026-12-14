@@ -1,8 +1,7 @@
-import type { IChartApi, Logical } from 'lightweight-charts';
+import type { ChartView } from '@/chart/chart-view';
 import type { Candlestick } from '@/domain/candle';
 import type { ReviewTimeframe } from '@/domain/timeframe';
 import { TIMEFRAME_SECONDS_MAP } from '@/domain/timeframe';
-import { timestampMsToUtcTimestamp } from '@/chart/chart-time';
 
 /** Project onto the nearest horizontal, vertical, or 45-degree screen direction. */
 export function constrainDrawingAngle(
@@ -21,22 +20,22 @@ export function constrainDrawingAngle(
   };
 }
 
-function barSpacing(chart: IChartApi): number | null {
-  const scale = chart.timeScale();
-  const left = scale.logicalToCoordinate(0 as Logical);
-  const right = scale.logicalToCoordinate(1 as Logical);
+function barSpacing(chart: ChartView): number | null {
+  const scale = chart;
+  const left = scale.logicalToCoordinate(0);
+  const right = scale.logicalToCoordinate(1);
   return left === null || right === null || right <= left ? null : right - left;
 }
 
 /** Interpolate actual adjacent bars, including compressed market closures. */
 export function drawingTimestampToCoordinate(
-  chart: IChartApi,
+  chart: ChartView,
   candles: Candlestick[],
   timestampMs: number,
   interval: ReviewTimeframe
 ): number | null {
   if (candles.length === 0) return null;
-  const scale = chart.timeScale();
+  const scale = chart;
   let low = 0;
   let high = candles.length;
   while (low < high) {
@@ -46,51 +45,51 @@ export function drawingTimestampToCoordinate(
   }
   const right = candles[low];
   if (right?.timestampMs === timestampMs) {
-    return scale.timeToCoordinate(timestampMsToUtcTimestamp(timestampMs));
+    return scale.timeToCoordinate(timestampMs);
   }
   if (low === 0 || low === candles.length) {
     const edge = candles[low === 0 ? 0 : candles.length - 1];
-    const x = scale.timeToCoordinate(timestampMsToUtcTimestamp(edge.timestampMs));
+    const x = scale.timeToCoordinate(edge.timestampMs);
     const spacing = barSpacing(chart);
     if (x === null || spacing === null) return null;
     return x + ((timestampMs - edge.timestampMs) / (TIMEFRAME_SECONDS_MAP[interval] * 1000)) * spacing;
   }
   const left = candles[low - 1];
-  const leftX = scale.timeToCoordinate(timestampMsToUtcTimestamp(left.timestampMs));
-  const rightX = scale.timeToCoordinate(timestampMsToUtcTimestamp(right.timestampMs));
+  const leftX = scale.timeToCoordinate(left.timestampMs);
+  const rightX = scale.timeToCoordinate(right.timestampMs);
   if (leftX === null || rightX === null) return null;
   return leftX + ((timestampMs - left.timestampMs) / (right.timestampMs - left.timestampMs)) * (rightX - leftX);
 }
 
 /** Drawing movement keeps sub-bar precision; chart navigation still snaps to bars. */
 export function coordinateToDrawingTimestamp(
-  chart: IChartApi,
+  chart: ChartView,
   candles: Candlestick[],
   coordinate: number,
   interval: ReviewTimeframe
 ): number | null {
   if (candles.length === 0) return null;
-  const scale = chart.timeScale();
+  const scale = chart;
   let low = 0;
   let high = candles.length;
   while (low < high) {
     const middle = Math.floor((low + high) / 2);
-    const x = scale.timeToCoordinate(timestampMsToUtcTimestamp(candles[middle].timestampMs));
+    const x = scale.timeToCoordinate(candles[middle].timestampMs);
     if (x === null) return null;
     if (x < coordinate) low = middle + 1;
     else high = middle;
   }
   if (low === 0 || low === candles.length) {
     const edge = candles[low === 0 ? 0 : candles.length - 1];
-    const x = scale.timeToCoordinate(timestampMsToUtcTimestamp(edge.timestampMs));
+    const x = scale.timeToCoordinate(edge.timestampMs);
     const spacing = barSpacing(chart);
     if (x === null || spacing === null) return null;
     return edge.timestampMs + ((coordinate - x) / spacing) * TIMEFRAME_SECONDS_MAP[interval] * 1000;
   }
   const left = candles[low - 1];
   const right = candles[low];
-  const leftX = scale.timeToCoordinate(timestampMsToUtcTimestamp(left.timestampMs));
-  const rightX = scale.timeToCoordinate(timestampMsToUtcTimestamp(right.timestampMs));
+  const leftX = scale.timeToCoordinate(left.timestampMs);
+  const rightX = scale.timeToCoordinate(right.timestampMs);
   if (leftX === null || rightX === null || rightX <= leftX) return null;
   return left.timestampMs + ((coordinate - leftX) / (rightX - leftX)) * (right.timestampMs - left.timestampMs);
 }

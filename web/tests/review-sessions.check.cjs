@@ -120,7 +120,7 @@ async function fixture(market = 'perpetual') {
   const page = await context.newPage();
   page.on('pageerror', (error) => errors.push(error.message));
   await page.goto(`http://127.0.0.1:3000/?tab=${market === 'cfd' ? 'cfd' : 'review'}`, { waitUntil: 'domcontentloaded' });
-  await until(async () => !(await page.getByTitle('向上箭头', { exact: true }).isDisabled()), 'drawing workspace did not become ready');
+  await until(async () => !(await page.getByRole('button', { name: /线条: 趋势线/ }).isDisabled()), 'drawing workspace did not become ready');
   await page.locator('[aria-label="距当前周期收盘 45:00"]').waitFor();
   await page.waitForTimeout(150);
   return { page, context, sessions, publicDrawings, requests, errors, cursor, flags };
@@ -133,11 +133,13 @@ async function panel(page) {
 }
 
 async function draw(page, offset = 0) {
-  await page.getByTitle('向上箭头', { exact: true }).click();
-  const box = await page.locator('.chart-drawing-overlay').boundingBox();
-  // Stay on historical candles; future whitespace can leave a smaller
-  // timeframe's replay viewport after reopening the archive.
-  await page.mouse.click(box.x + box.width * 0.6 + offset, box.y + box.height * 0.33);
+  await page.getByRole('button', { name: /线条: 趋势线/ }).click();
+  const box = await page.locator('[data-review-plot]').boundingBox();
+  const x = box.x + box.width * 0.45 + offset;
+  const y = box.y + box.height * 0.33;
+  await page.mouse.click(x - 90, y);
+  await page.mouse.click(x + 90, y);
+  return { x, y };
 }
 
 async function rename(page, name) {
@@ -147,38 +149,64 @@ async function rename(page, name) {
   await page.getByRole('button', { name: '保存名称', exact: true }).click();
 }
 
+test('right-click cancels a pending drawing without saving or removing completed lines', async () => {
+  const f = await fixture('cfd');
+  try {
+    const { page } = f;
+    const { x, y } = await draw(page);
+    await until(() => f.publicDrawings.length === 1, 'initial line was not saved');
+    const tool = page.getByRole('button', { name: /线条: 趋势线/ });
+    const menu = page.locator('[role="menu"]:visible');
+    const writes = () => f.requests.filter(r => r.path.endsWith('/drawings') && r.method !== 'GET');
+    for (const started of [false, true]) {
+      await tool.click();
+      if (started) await page.mouse.click(x - 110, y + 120);
+      await page.mouse.move(x, y + 80);
+      await page.mouse.click(x, y + 80, { button: 'right' });
+      await until(async () => !(await tool.evaluate(el => el.classList.contains('tcw-active'))), 'drawing tool still active');
+      await until(async () => await menu.count() === 0, 'right-click opened a menu instead of cancelling');
+      await page.mouse.click(x + 110, y + 80);
+    }
+    await page.mouse.click(x, y + 80, { button: 'right' });
+    await menu.filter({ hasText: '重置图表视图' }).waitFor({ timeout: 3000 });
+    assert.equal(writes().length, 1);
+    assert.equal(f.publicDrawings.length, 1);
+    assert.deepEqual(f.errors, []);
+  } finally { await f.context.close(); }
+});
+
 test('archive restores editable drawings, timeframe, cursor, and supports delete/undo', { timeout: 60000 }, async () => {
   const f = await fixture();
   try {
     const { page, sessions } = f;
-    await draw(page);
+    const point = await draw(page);
     await until(() => f.publicDrawings.length === 1, 'legacy drawing was not saved');
     await panel(page);
     await page.getByRole('button', { name: '保存本次复盘', exact: true }).click();
     await until(() => sessions.size === 1, 'archive not created');
-    await until(async () => await page.getByTitle('向上箭头', { exact: true }).isEnabled(), 'archive drawings not ready');
+    await until(async () => await page.getByRole('button', { name: /线条: 趋势线/ }).isEnabled(), 'archive drawings not ready');
     await rename(page, 'BTC 第一次复盘');
     await until(() => sessions.get('session-1').title === 'BTC 第一次复盘', 'rename failed');
     assert.equal(sessions.get('session-1').drawings.length, 1);
     const originalPrice = sessions.get('session-1').drawings[0].points[0].price;
-    const mark = page.locator('.chart-drawing-overlay > g[pointer-events="all"] > text').first();
-    await mark.waitFor();
-    const box = await mark.boundingBox();
-    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.locator('.review-archives > summary').click();
+    await page.mouse.move(point.x, point.y);
     await page.mouse.down();
     await page.waitForTimeout(80);
-    await page.mouse.move(box.x + box.width / 2 + 30, box.y + box.height / 2 - 40, { steps: 5 });
+    await page.mouse.move(point.x + 30, point.y - 40, { steps: 5 });
     await page.mouse.up();
     await until(() => sessions.get('session-1').drawings[0].points[0].price !== originalPrice, 'editing did not persist');
     const editedPrice = sessions.get('session-1').drawings[0].points[0].price;
     await page.getByRole('button', { name: '15m', exact: true }).click();
     await until(() => sessions.get('session-1').state.timeframe === '15', 'timeframe not saved');
     await page.reload({ waitUntil: 'domcontentloaded' });
-    await until(async () => await page.locator('.chart-drawing-overlay > g[pointer-events="all"] > text').count() === 1, 'drawing missing after reload');
+    await page.getByRole('button', { name: '对象', exact: true }).click();
+    const mark = page.locator('.tcw-tree-row[data-drawing-id]').getByText('趋势线', { exact: true });
+    await mark.waitFor();
     assert.equal(sessions.get('session-1').drawings[0].points[0].price, editedPrice);
     assert.equal(sessions.get('session-1').state.replay.cursorTimeMs, f.cursor);
     assert.match(await page.locator('.free-replay-controls').innerText(), /自由复盘/);
-    await page.locator('.chart-drawing-overlay > g[pointer-events="all"] > text').click();
+    await mark.click();
     await page.keyboard.press('Delete');
     await until(() => sessions.get('session-1').drawings.length === 0, 'drawing delete not persisted');
     await page.keyboard.press('Control+z');
@@ -196,24 +224,24 @@ for (const market of ['perpetual', 'cfd']) {
       await panel(page);
       await page.getByRole('button', { name: '保存本次复盘', exact: true }).click();
       await until(() => sessions.size === 1, 'first archive not created');
-      await until(async () => await page.getByTitle('向上箭头', { exact: true }).isEnabled(), 'archive not ready');
+      await until(async () => await page.getByRole('button', { name: /线条: 趋势线/ }).isEnabled(), 'archive not ready');
       await draw(page);
       await until(() => sessions.get('session-1').drawings.length === 1, 'first drawing missing');
       await panel(page);
       await page.getByRole('button', { name: '新建复盘', exact: true }).click();
       await until(() => sessions.size === 2, 'second archive not created');
       assert.equal(sessions.get('session-2').drawings.length, 0);
-      await until(async () => await page.getByTitle('向上箭头', { exact: true }).isEnabled(), 'second archive not ready');
+      await until(async () => await page.getByRole('button', { name: /线条: 趋势线/ }).isEnabled(), 'second archive not ready');
       await draw(page, 60);
       await until(() => sessions.get('session-2').drawings.length === 1, 'second drawing missing');
       await panel(page);
       await page.getByLabel('打开复盘档案', { exact: true }).selectOption('session-1');
-      await until(async () => await page.getByTitle('向上箭头', { exact: true }).isEnabled(), 'reopened archive not ready');
+      await until(async () => await page.getByRole('button', { name: /线条: 趋势线/ }).isEnabled(), 'reopened archive not ready');
       assert.equal(sessions.get('session-1').drawings.length, 1);
       assert.notEqual(sessions.get('session-1').drawings[0].id, sessions.get('session-2').drawings[0].id);
       f.flags.failDrawing = true;
       await draw(page, 120);
-      await page.getByText(/保存画图记录失败: 模拟画图保存失败/).waitFor();
+      await page.getByText(/保存画图记录失败，模拟画图保存失败/).waitFor();
       assert.equal(sessions.get('session-1').drawings.length, 1);
       f.flags.failDrawing = false;
       f.flags.failMetadata = true;

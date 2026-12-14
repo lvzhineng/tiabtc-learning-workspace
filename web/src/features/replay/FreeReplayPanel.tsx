@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useLayoutEffect, useRef } from 'react';
 import type { ReplayState } from './replay-state';
 import { formatDateTimeLocalInput, parseDateTimeInput } from './free-replay-logic';
 import { formatChartTime } from '@/chart/chart-time';
@@ -53,24 +53,28 @@ export function FreeReplayPanel({
   const startTimeInputRef = useRef<HTMLInputElement>(null);
 
   // Keyboard Shortcuts Listener
-  useEffect(() => {
+  // The first key after a chart load must see the cursor already on screen.
+  useLayoutEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || document.querySelector('[aria-modal="true"]')) {
+      if (e.defaultPrevented || e.ctrlKey || e.altKey || e.metaKey || e.shiftKey ||
+        document.querySelector('[aria-modal="true"]')) {
         return;
       }
       const target = e.target as HTMLElement | null;
       if (
         target &&
-        ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName.toUpperCase())
+        (target.isContentEditable || target.closest('input, textarea, select, [role="menu"], [role="dialog"], [role="slider"], .review-archives[open]'))
       ) {
         return;
       }
 
       if (e.key === 'ArrowLeft') {
         if (replayState.status === 'idle') return;
+        e.stopPropagation();
         e.preventDefault();
         onPrevBar();
       } else if (e.key === 'ArrowRight') {
+        e.stopPropagation();
         e.preventDefault();
         if (replayState.status === 'idle') {
           onStartFromCurrentPosition();
@@ -78,14 +82,16 @@ export function FreeReplayPanel({
           onNextBar();
         }
       } else if (e.key === ' ') {
-        if (replayState.status === 'idle') return;
+        if (replayState.status === 'idle' || target?.closest('button, summary')) return;
+        e.stopPropagation();
         e.preventDefault();
         onTogglePlay();
       }
     };
 
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
+    // Claim replay keys before the native chart uses them to pan.
+    window.addEventListener('keydown', handleKeyDown, true);
+    return () => window.removeEventListener('keydown', handleKeyDown, true);
   }, [
     replayState.status,
     onNextBar,

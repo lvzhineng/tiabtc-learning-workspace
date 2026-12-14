@@ -345,6 +345,18 @@ export async function fetchLaterCandles(
   );
 }
 
+/** Include both observed opens so the backend can detect holes even in a
+ * range marked complete. A retry must not reuse a stale browser window. */
+export async function fetchGapCandles(
+  symbol: string, interval: ReviewTimeframe, left: number, right: number, signal: AbortSignal
+): Promise<Candlestick[]> {
+  const params = new URLSearchParams({
+    symbol, interval, after: String(left - 1), cutoff: String(right), limit: '1000',
+  });
+  const batch = await requestCandles(`/api/chart/candles?${params}`, symbol, interval, signal, -1);
+  return batch.candles.filter(bar => bar.timestampMs > left && bar.timestampMs < right);
+}
+
 export async function fetchReplayCandles(
   symbol: string,
   interval: ReviewTimeframe,

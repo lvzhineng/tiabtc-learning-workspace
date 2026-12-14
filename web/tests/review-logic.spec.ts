@@ -1,5 +1,6 @@
 import { test, expect } from '@playwright/test';
 import { MAX_ACTIVE_CANDLES, mergeCandleWindow, preserveCandleViewport } from '../src/chart/candle-retention';
+import { buildTradeMarkers } from '../src/chart/system-marker';
 import { filterVisibleCandles, getPrevCursorTimeMs, getNextCursorTimeMs } from '../src/features/replay/free-replay-logic';
 import { reviewCardHtml } from '../src/chart/review-card';
 import { compareReviewPeriods } from '../src/features/position-dashboard/period-comparison';
@@ -7,7 +8,7 @@ import { recordPerformance, performanceSamples } from '../src/ui/performance-rec
 import { rememberCandleWindow, sliceCachedCandleWindow } from '../src/api/candle-window-cache';
 import type { Candlestick } from '../src/domain/candle';
 import type { ReviewPosition } from '../src/features/position-review/position-review-types';
-import { cfdSetupDrawings, parseCfdSetupLink, readCfdSetupSearch } from '../src/features/review-workspace/cfd-setup-link';
+import { tradeSetupDrawings, parseTradeSetupLink, readTradeSetupSearch } from '../src/features/review-workspace/trade-setup-link';
 import { serializeDrawing } from '../src/features/drawings/drawing-engine';
 
 const base = Date.UTC(2024, 0, 1);
@@ -15,36 +16,50 @@ const base = Date.UTC(2024, 0, 1);
 test('CFD approval links decode Shanghai entry time and use millisecond drawing points', () => {
   const query = new URLSearchParams('tab=cfd&symbol=eurjpy&t=2026-11-23T06:25:00%2B08:00&side=空&entry=173.84&sl=174.114&tp=173.735&id=01');
   const now = Date.UTC(2026, 10, 30);
-  const { setup, warning } = parseCfdSetupLink(query, now);
+  const { setup, warning } = parseTradeSetupLink(query, now);
   expect(warning).toBeNull();
   expect(setup).toMatchObject({ symbol: 'EURJPY', timeframe: '5', entryTimeMs: 1795386300000, side: 'short', id: '01' });
-  expect(cfdSetupDrawings(setup!).map(serializeDrawing)).toEqual([
+  expect(tradeSetupDrawings(setup!).map(serializeDrawing)).toEqual([
     expect.objectContaining({ toolType: 'HorizontalLine', points: [{ timestamp: 1795386300000, price: 173.84 }],
       options: expect.objectContaining({ text: '入场', color: '#2563eb', locked: true }) }),
     expect.objectContaining({ options: expect.objectContaining({ text: '止损', color: '#ef4444' }) }),
-    expect.objectContaining({ options: expect.objectContaining({ text: '止盈 2R', color: '#16a34a' }) }),
+    expect.objectContaining({ options: expect.objectContaining({ text: '止盈', color: '#16a34a' }) }),
   ]);
   query.set('videoId', 'video');
-  expect(new URLSearchParams(readCfdSetupSearch(query)).has('videoId')).toBe(false);
+  expect(new URLSearchParams(readTradeSetupSearch(query)).has('videoId')).toBe(false);
   query.set('t', '1795386300000');
-  expect(parseCfdSetupLink(query, now).setup).toEqual(setup);
+  expect(parseTradeSetupLink(query, now).setup).toEqual(setup);
 });
 
 test('CFD approval links reject invalid required fields and skip invalid optional levels', () => {
   const now = Date.UTC(2026, 10, 30);
   const input = (data: Record<string, string>) => new URLSearchParams({ tab: 'cfd', symbol: 'A', t: '1795386300000', ...data });
   for (const t of ['', '2026-11-23T06:25:00', '2026-02-30T06:25:00Z', '1795386300', '2099-01-01T00:00Z']) {
-    expect(parseCfdSetupLink(input({ t }), now)).toMatchObject({ setup: null, warning: expect.stringContaining('入场时间无效') });
+    expect(parseTradeSetupLink(input({ t }), now)).toMatchObject({ setup: null, warning: expect.stringContaining('入场时间无效') });
   }
-  expect(parseCfdSetupLink(input({ symbol: 'A/B' }), now).warning).toContain('品种');
-  expect(parseCfdSetupLink(input({ interval: '5m' }), now).warning).toContain('周期');
-  const { setup, warning } = parseCfdSetupLink(input({ entry: 'Infinity', sl: '-1', tp: '', swing: '1.8e2', side: '多' }), now);
+  expect(parseTradeSetupLink(input({ symbol: 'A/B' }), now).warning).toContain('品种');
+  expect(parseTradeSetupLink(input({ interval: '5m' }), now).warning).toContain('周期');
+  const { setup, warning } = parseTradeSetupLink(input({ entry: 'Infinity', sl: '-1', tp: '', swing: '1.8e2', side: '多' }), now);
   expect(setup).toMatchObject({ symbol: 'A', prices: { swing: 180 }, side: 'long' });
   expect(warning).toContain('入场、止损');
-  expect(cfdSetupDrawings(setup!).map((drawing) => drawing.text)).toEqual(['波段目标']);
-  for (const params of [new URLSearchParams('tab=cfd'), input({ tab: 'review' })]) {
-    expect(parseCfdSetupLink(params, now)).toEqual({ setup: null, warning: null });
+  expect(tradeSetupDrawings(setup!).map((drawing) => drawing.text)).toEqual(['波段目标']);
+  for (const params of [new URLSearchParams('tab=cfd'), input({ tab: 'learning' })]) {
+    expect(parseTradeSetupLink(params, now)).toEqual({ setup: null, warning: null });
   }
+});
+
+test('Bybit approval links accept USDT perpetual codes and ignore plain review navigation', () => {
+  const params = new URLSearchParams({ tab: 'review', symbol: 'ethusdt', t: String(base), entry: '100.5', side: 'long' });
+  expect(parseTradeSetupLink(params)).toEqual({
+    setup: { symbol: 'ETHUSDT', timeframe: '5', entryTimeMs: base, side: 'long', prices: { entry: 100.5 }, id: '' },
+    warning: null,
+  });
+  expect(new URLSearchParams(readTradeSetupSearch(params)).get('tab')).toBe('review');
+  params.set('symbol', 'BTCUSD');
+  expect(parseTradeSetupLink(params).warning).toContain('Bybit USDT 永续合约');
+  params.delete('t');
+  expect(parseTradeSetupLink(params).setup).toBeNull();
+  expect(readTradeSetupSearch(new URLSearchParams('tab=review&symbol=BTCUSDT'))).toBe('');
 });
 
 const bars = (from: number, count: number): Candlestick[] => Array.from({ length: count }, (_, index) => ({
@@ -72,6 +87,20 @@ function cachedPositionWindow(symbol: string, venue: string, candleTimeMs: numbe
     'position', symbol, 'D', candleTimeMs, candleTimeMs + 86_400_000, 0, venue
   );
 }
+
+test('trade markers prioritize the selected trade and never snap missing events to a chart edge', () => {
+  const candles = [...bars(0, 1), ...bars(2, 1)];
+  const events = [-1, 1, 2, 60, 120, 180].map(seconds => ({
+    key: seconds === 2 ? 'focus' : 'other', timeMs: base + seconds * 1000,
+    side: 'buy' as const, price: 100, label: '开', shortLabel: '开',
+  }));
+  const build = (zoom: boolean) => buildTradeMarkers(events, new Set(['focus']), false, '1', candles, 2, zoom);
+  const { markers, pricePoints } = build(false);
+  expect(markers.map(m => m.time)).toEqual([base, base, base + 120_000]);
+  expect(markers.map(m => m.text)).toEqual(['开 100.00', '', '']);
+  expect(build(true).markers.map(m => m.text)).toEqual(['开 100.00', '开', '开']);
+  expect(pricePoints.map(point => point.selected)).toEqual([false, true, false]);
+});
 
 test('150,000 bars of extension remain bounded and preserve fractional viewport timestamps', () => {
   let current = bars(0, MAX_ACTIVE_CANDLES);

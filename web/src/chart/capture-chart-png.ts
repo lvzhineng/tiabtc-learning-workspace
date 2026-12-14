@@ -105,7 +105,7 @@ export async function captureChartPng(
   themeMode: 'dark' | 'light',
   label?: ChartCaptureLabel
 ): Promise<Blob> {
-  const chartArea = root.querySelector<HTMLElement>('.chart-canvas-stack');
+  const chartArea = root.querySelector<HTMLElement>('[data-review-plot]');
   if (!chartArea) throw new Error('图表尚未就绪');
   const areaRect = chartArea.getBoundingClientRect();
   if (areaRect.width < 1 || areaRect.height < 1) {

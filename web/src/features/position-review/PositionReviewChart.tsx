@@ -1,14 +1,13 @@
 import type { TradingSession } from '@/chart/trading-sessions';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Copy, Eye, EyeOff, GitCommit, RefreshCw } from 'lucide-react';
-import type { SeriesMarker, UTCTimestamp } from 'lightweight-charts';
+import { buildTradeMarkers, type TradeMarkerEvent } from '@/chart/system-marker';
 import {
   fetchPositionEarlierCandles,
   fetchPositionLaterCandles,
   fetchPositionReviewCandles,
 } from '@/api/position-review-api';
 import { ChartCanvas, findNearestCandle } from '@/chart/ChartCanvas';
-import type { TradePricePoint } from '@/chart/TradePricePrimitive';
 import { useChartExport } from '@/chart/useChartExport';
 import { lowerBoundCandle, mergeCandleWindow } from '@/chart/candle-retention';
 import { formatPrice, pricePrecision } from '@/chart/chart-price';
@@ -22,7 +21,6 @@ import {
 } from '@/chart/candle-edge-load-guard';
 import {
   formatChartTime,
-  timestampMsToUtcTimestamp,
   timeframeMs,
 } from '@/chart/chart-time';
 import type { Candlestick } from '@/domain/candle';
@@ -32,8 +30,6 @@ import {
   clipTradeFocusRange,
   positionCandleCacheVenue,
 } from '@/api/candle-window-cache';
-import { DraggableDrawingToolbar } from '@/features/drawings/DraggableDrawingToolbar';
-import { DrawingObjectTreePanel } from '@/features/drawings/DrawingObjectTreePanel';
 import { useDrawingWorkspace } from '@/features/review-workspace/useDrawingWorkspace';
 import { useReferencePriceOffset } from '@/chart/useReferencePriceOffset';
 import { FILL_KIND_LABEL, formatNumber } from './position-review-format';
@@ -42,6 +38,8 @@ import type { ReviewPosition } from './position-review-types';
 import { positionKey, venueLabel, isCfdPosition } from './position-review-types';
 
 const EMPTY_CANDLES: Candlestick[] = [];
+
+type EdgeIssue = { anchorMs: number; message: string; failed: boolean };
 
 export function PositionReviewChart({
   position,
@@ -77,12 +75,13 @@ export function PositionReviewChart({
   const [loadedContextKey, setLoadedContextKey] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [warning, setWarning] = useState<string | null>(null);
+  const [earlierIssue, setEarlierIssue] = useState<EdgeIssue | null>(null);
+  const [laterIssue, setLaterIssue] = useState<EdgeIssue | null>(null);
   const [candleVenue, setCandleVenue] = useState(() =>
     positionCandleCacheVenue(position.chartSymbol, position.venue, exnessMarketKey)
   );
   const [reloadToken, setReloadToken] = useState(0);
   const chartRootRef = useRef<HTMLDivElement | null>(null);
-  const failedEdgeRef = useRef<'main' | 'earlier' | 'later' | null>(null);
   const earlierRequestRef = useRef<AbortController | null>(null);
   const laterRequestRef = useRef<AbortController | null>(null);
   const edgeLoadGuardRef = useRef(createCandleEdgeLoadGuard());
@@ -128,37 +127,10 @@ export function PositionReviewChart({
     candles, contextReady, position.venue, displaySymbol, candleVenue, calibrationSamples, loadMinutes
   );
   const sourceLabel = candleVenueLabel(candleVenue) + offsetLabel;
-  const {
-    ready: drawingReady,
-    activeTool,
-    setActiveTool,
-    magnetEnabled,
-    toggleMagnet,
-    drawings,
-    allDrawings,
-    hideAllDrawings,
-    toggleHideAllDrawings,
-    hiddenDrawingIds,
-    toggleHideDrawing,
-    deleteDrawingById,
-    toggleLockDrawing,
-    isObjectTreeOpen,
-    toggleObjectTree,
-    selectedDrawingId,
-    setSelectedDrawingId,
-    saveDrawingState,
-    deleteSelectedDrawing,
-    clearAllDrawings,
-    toggleLockSelected,
-    undo,
-    redo,
-  } = useDrawingWorkspace(symbol, timeframe, 'position', {
+  const drawingWorkspace = useDrawingWorkspace(symbol, timeframe, 'position', {
     venue: position.venue,
     positionId: position.positionId,
   });
-  const selectedDrawing = drawings.find(
-    (drawing) => drawing.id === selectedDrawingId
-  );
 
   const { copyingChart, exportingCard, copyChart, exportCard } = useChartExport(chartRootRef, themeMode, {
     symbol: displaySymbol, timeframe: TIMEFRAME_DISPLAY_MAP[timeframe],
@@ -176,17 +148,18 @@ export function PositionReviewChart({
     earlierRequestRef.current = null;
     laterRequestRef.current = null;
     const controller = new AbortController();
+    const retry = reloadToken > 0 && contextKeyRef.current === chartContextKey;
     contextKeyRef.current = chartContextKey;
     setHoveredCandle(null);
     setIsLoadingEarlier(false);
     setIsLoadingLater(false);
     setError(null);
     setWarning(null);
-    failedEdgeRef.current = null;
     resetCandleEdgeLoadGuard(edgeLoadGuardRef.current);
 
     const exitForFetch = closedExitTimeMs ?? Date.now();
-    // The API owns cache lookup and returns cached windows without a network request.
+    setEarlierIssue(null);
+    setLaterIssue(null);
     setCandles(EMPTY_CANDLES);
     setCandleVenue(candleScope);
     setLoadedContextKey('');
@@ -199,7 +172,8 @@ export function PositionReviewChart({
       exitForFetch,
       controller.signal,
       position.venue,
-      exnessMarketKey
+      exnessMarketKey,
+      retry
     )
       .then((batch) => {
         if (controller.signal.aborted || contextKeyRef.current !== chartContextKey) {
@@ -216,7 +190,6 @@ export function PositionReviewChart({
         setWarning(batch.warning);
         setError(missingTradeWindow ? `尚未取得这笔交易开仓时段的 K 线。${batch.warning}`
           : !batch.candles.length ? '未返回该时间范围的 K 线' : null);
-        if (missingTradeWindow) failedEdgeRef.current = 'main';
         setLoadedContextKey(chartContextKey);
       })
       .catch((cause) => {
@@ -224,7 +197,6 @@ export function PositionReviewChart({
           !controller.signal.aborted &&
           contextKeyRef.current === chartContextKey
         ) {
-          failedEdgeRef.current = 'main';
           setError(cause instanceof Error ? cause.message : '加载 K 线失败');
           setLoadedContextKey(chartContextKey);
         }
@@ -254,12 +226,14 @@ export function PositionReviewChart({
     timeframe,
   ]);
 
-  const loadEarlier = useCallback(() => {
+  const nativeExness = candleVenue.startsWith('exness:');
+  const loadEarlier = useCallback((retryBefore?: number) => {
     if (loading || isLoadingEarlier || candles.length === 0 || earlierRequestRef.current) {
       return;
     }
-    const earliestTimestamp = candles[0].timestampMs;
-    if (!shouldAttemptEarlierCandleLoad(edgeLoadGuardRef.current, earliestTimestamp)) {
+    const earliestTimestamp = retryBefore ?? candles[0].timestampMs;
+    if (retryBefore === undefined && ((nativeExness && earlierIssue) ||
+      !shouldAttemptEarlierCandleLoad(edgeLoadGuardRef.current, earliestTimestamp))) {
       return;
     }
     const controller = new AbortController();
@@ -273,13 +247,14 @@ export function PositionReviewChart({
       500,
       controller.signal,
       windowVenue,
-      exnessMarketKey
+      exnessMarketKey,
+      retryBefore !== undefined
     )
       .then((batch) => {
         if (!controller.signal.aborted && contextKeyRef.current === requestContextKey) {
           if (batch.candles.length && batch.candleVenue !== candleVenue) {
             recordEarlierCandleLoad(edgeLoadGuardRef.current, earliestTimestamp, [], false);
-            setWarning('延展区间的行情来源已切换，仅展示当前来源的 K 线');
+            setEarlierIssue({ anchorMs: earliestTimestamp, message: '延展区间的行情来源已切换，仅展示当前来源的 K 线', failed: false });
             return;
           }
           recordEarlierCandleLoad(
@@ -289,15 +264,15 @@ export function PositionReviewChart({
             Boolean(batch.warning)
           );
           setCandles((current) => mergeCandleWindow(current, batch.candles, 'before'));
-          if (batch.warning) setWarning(batch.warning);
-          setError(null);
-          failedEdgeRef.current = null;
+          setEarlierIssue((current) => batch.warning
+            ? { anchorMs: earliestTimestamp, message: batch.warning, failed: false }
+            : current?.anchorMs === earliestTimestamp ? null : current);
         }
       })
       .catch((cause) => {
-        if (!controller.signal.aborted) {
-          failedEdgeRef.current = 'earlier';
-          setError(cause instanceof Error ? cause.message : '加载更早 K 线失败');
+        if (!controller.signal.aborted && contextKeyRef.current === chartContextKey) {
+          setEarlierIssue({ anchorMs: earliestTimestamp,
+            message: cause instanceof Error ? cause.message : '加载更早 K 线失败', failed: true });
         }
       })
       .finally(() => {
@@ -306,14 +281,15 @@ export function PositionReviewChart({
           setIsLoadingEarlier(false);
         }
       });
-  }, [candles, candleVenue, exnessMarketKey, isLoadingEarlier, loading, windowVenue, symbol, timeframe]);
+  }, [candles, candleVenue, chartContextKey, earlierIssue, exnessMarketKey, isLoadingEarlier, loading, nativeExness, windowVenue, symbol, timeframe]);
 
-  const loadLater = useCallback(() => {
+  const loadLater = useCallback((retryAfter?: number) => {
     if (loading || isLoadingLater || candles.length === 0 || laterRequestRef.current) {
       return;
     }
-    const latestTimestamp = candles[candles.length - 1].timestampMs;
-    if (!shouldAttemptLaterCandleLoad(edgeLoadGuardRef.current, latestTimestamp)) {
+    const latestTimestamp = retryAfter ?? candles[candles.length - 1].timestampMs;
+    if (retryAfter === undefined && ((nativeExness && laterIssue) ||
+      !shouldAttemptLaterCandleLoad(edgeLoadGuardRef.current, latestTimestamp))) {
       return;
     }
     const controller = new AbortController();
@@ -327,13 +303,14 @@ export function PositionReviewChart({
       500,
       controller.signal,
       windowVenue,
-      exnessMarketKey
+      exnessMarketKey,
+      retryAfter !== undefined
     )
       .then((batch) => {
         if (!controller.signal.aborted && contextKeyRef.current === requestContextKey) {
           if (batch.candles.length && batch.candleVenue !== candleVenue) {
             recordLaterCandleLoad(edgeLoadGuardRef.current, latestTimestamp, timeframe, [], false);
-            setWarning('延展区间的行情来源已切换，仅展示当前来源的 K 线');
+            setLaterIssue({ anchorMs: latestTimestamp, message: '延展区间的行情来源已切换，仅展示当前来源的 K 线', failed: false });
             return;
           }
           recordLaterCandleLoad(
@@ -344,15 +321,15 @@ export function PositionReviewChart({
             Boolean(batch.warning)
           );
           setCandles((current) => mergeCandleWindow(current, batch.candles, 'after'));
-          if (batch.warning) setWarning(batch.warning);
-          setError(null);
-          failedEdgeRef.current = null;
+          setLaterIssue((current) => batch.warning
+            ? { anchorMs: latestTimestamp, message: batch.warning, failed: false }
+            : current?.anchorMs === latestTimestamp ? null : current);
         }
       })
       .catch((cause) => {
-        if (!controller.signal.aborted) {
-          failedEdgeRef.current = 'later';
-          setError(cause instanceof Error ? cause.message : '加载更晚 K 线失败');
+        if (!controller.signal.aborted && contextKeyRef.current === chartContextKey) {
+          setLaterIssue({ anchorMs: latestTimestamp,
+            message: cause instanceof Error ? cause.message : '加载更晚 K 线失败', failed: true });
         }
       })
       .finally(() => {
@@ -361,28 +338,25 @@ export function PositionReviewChart({
           setIsLoadingLater(false);
         }
       });
-  }, [candles, candleVenue, exnessMarketKey, isLoadingLater, loading, windowVenue, symbol, timeframe]);
+  }, [candles, candleVenue, chartContextKey, laterIssue, exnessMarketKey, isLoadingLater, loading, nativeExness, windowVenue, symbol, timeframe]);
 
-  const retryLoad = useCallback(() => {
-    const kind = failedEdgeRef.current;
-    if (kind === 'earlier') {
-      loadEarlier();
-      return;
+  const retryEarlier = earlierIssue && (earlierIssue.failed || !laterIssue?.failed);
+  const edgeIssue = retryEarlier ? earlierIssue : laterIssue;
+  const retryLoad = () => {
+    if (error || !edgeIssue) {
+      setReloadToken((value) => value + 1);
+    } else if (retryEarlier) {
+      loadEarlier(edgeIssue.anchorMs);
+    } else {
+      loadLater(edgeIssue.anchorMs);
     }
-    if (kind === 'later') {
-      loadLater();
-      return;
-    }
-    setReloadToken((value) => value + 1);
-  }, [loadEarlier, loadLater]);
+  };
 
-  const handleDrawingComplete = useCallback(() => {
-    setActiveTool('select');
-  }, [setActiveTool]);
 
   const chartLoading = loading || !contextReady;
-  const chartError = contextReady ? error : null;
-  const chartWarning = contextReady ? warning : null;
+  const chartError = contextReady ? error ?? (edgeIssue?.failed ? edgeIssue.message : null) : null;
+  const chartWarning = contextReady ? edgeIssue?.message ?? warning : null;
+  const retrying = loading || isLoadingEarlier || isLoadingLater;
   const displayedPricePrecision = useMemo(() => {
     function* values() {
       for (const candle of displayedCandles) {
@@ -401,7 +375,7 @@ export function PositionReviewChart({
   }, [displayedCandles, members]);
   const { markers, pricePoints } = useMemo(
     () =>
-      buildPositionMarkers(markerEvents, selectedKeys, row.openCount > 0,
+      buildTradeMarkers(markerEvents, selectedKeys, row.openCount > 0,
         timeframe, displayedCandles, displayedPricePrecision, showOtherMarkerLabels),
     [displayedCandles, displayedPricePrecision, markerEvents,
       row.openCount, selectedKeys, showOtherMarkerLabels, timeframe]
@@ -414,14 +388,14 @@ export function PositionReviewChart({
     if (fills.length < 2) return null;
 
     const sorted = [...fills].sort((a, b) => a.timeMs - b.timeMs);
-    const points: { time: UTCTimestamp; value: number }[] = [];
+    const points: { time: number; value: number }[] = [];
     const seenTimes = new Set<number>();
 
     for (const fill of sorted) {
       if (fill.price == null) continue;
       const nearest = findNearestCandle(displayedCandles, fill.timeMs);
       if (!nearest) continue;
-      const t = Math.floor(nearest.timestampMs / 1000) as UTCTimestamp;
+      const t = nearest.timestampMs;
       if (seenTimes.has(t)) {
         points[points.length - 1] = { time: t, value: fill.price };
       } else {
@@ -446,92 +420,62 @@ export function PositionReviewChart({
 
   return (
     <div ref={chartRootRef} className="bitlang-chart">
-      <DraggableDrawingToolbar
-        disabled={!drawingReady}
-        activeTool={activeTool}
-        magnetEnabled={magnetEnabled}
-        selectedDrawingId={selectedDrawingId}
-        selectedLocked={Boolean(selectedDrawing?.locked)}
-        hideAllDrawings={hideAllDrawings}
-        isObjectTreeOpen={isObjectTreeOpen}
-        onSelectTool={setActiveTool}
-        onToggleMagnet={toggleMagnet}
-        onToggleHideAllDrawings={toggleHideAllDrawings}
-        onToggleObjectTree={toggleObjectTree}
-        onUndo={undo}
-        onRedo={redo}
-        onToggleLock={toggleLockSelected}
-        onDeleteSelected={deleteSelectedDrawing}
-        onClearAll={clearAllDrawings}
-        clearAllTitle="清空当前仓位所有画线"
-      />
-      {isObjectTreeOpen && (
-        <DrawingObjectTreePanel
-          drawings={allDrawings}
-          selectedDrawingId={selectedDrawingId}
-          hiddenDrawingIds={hiddenDrawingIds}
-          onSelectDrawing={setSelectedDrawingId}
-          onToggleHideDrawing={toggleHideDrawing}
-          onToggleLockDrawing={toggleLockDrawing}
-          onDeleteDrawing={deleteDrawingById}
-          onClearAllDrawings={clearAllDrawings}
-          onClose={toggleObjectTree}
-        />
-      )}
-      <div className="posrev-chart-controls posrev-chart-overlay-actions">
-        {otherPositions.length > 0 && (
-          <button
-            type="button"
-            className={`posrev-copy-chart ${showOtherPositions ? 'active' : ''}`}
-            onClick={onToggleOtherPositions}
-            aria-pressed={showOtherPositions}
-            title={showOtherPositions ? '隐藏同交易所、同交易对其他仓位的成交记录' : '显示同交易所、同交易对其他仓位的成交记录'}
-          >
-            {showOtherPositions ? <Eye size={14} /> : <EyeOff size={14} />}
-            <span>{showOtherPositions ? '隐藏其他仓位' : '显示其他仓位'}</span>
-          </button>
-        )}
-        {chartLoading && displayedCandles.length > 0 ? (
-          <div className="posrev-venue-badge posrev-refreshing">更新中</div>
-        ) : displayedCandles.length > 0 ? (
-          <div
-            title={offsetTitle}
-            className={`posrev-venue-badge ${
-              candleVenue === 'bitget' || candleVenue === 'gate' ? 'fallback' : ''
-            }`}
-          >
-            {sourceLabel}
-          </div>
-        ) : null}
-        {position.fills && position.fills.length >= 2 && (
-          <button
-            type="button"
-            className={`posrev-copy-chart posrev-trajectory-btn ${showTrajectory ? 'active' : ''}`}
-            onClick={() => setShowTrajectory((v) => !v)}
-            title={grouped ? '显示或隐藏当前单笔仓位的调仓轨迹' : '显示/隐藏分批调仓折线轨迹'}
-          >
-            <GitCommit size={14} />
-            <span>{showTrajectory ? '隐藏轨迹' : grouped ? '单笔轨迹' : '调仓轨迹'}</span>
-          </button>
-        )}
-        <button
-          type="button"
-          className="posrev-copy-chart"
-          onClick={copyChart}
-          disabled={copyingChart || displayedCandles.length === 0}
-          title="复制 K 线图到剪贴板"
-        >
-          {copyingChart ? <RefreshCw size={14} className="spin" /> : <Copy size={14} />}
-          <span>{copyingChart ? '复制中' : '复制图表'}</span>
-        </button>
-        <button type="button" className="posrev-copy-chart posrev-export-card" onClick={() => void exportCard()}
-          disabled={exportingCard || copyingChart || displayedCandles.length === 0}>
-          {exportingCard ? '导出中…' : '导出复盘卡片'}
-        </button>
-      </div>
       <ChartCanvas
+        key={drawingWorkspace.key}
+        toolbarActions={<>
+          <div className="posrev-chart-controls posrev-chart-overlay-actions">
+            {otherPositions.length > 0 && (
+              <button
+                type="button"
+                className={`posrev-copy-chart ${showOtherPositions ? 'active' : ''}`}
+                onClick={onToggleOtherPositions}
+                aria-pressed={showOtherPositions}
+                title={showOtherPositions ? '隐藏同交易所、同交易对其他仓位的成交记录' : '显示同交易所、同交易对其他仓位的成交记录'}
+              >
+                {showOtherPositions ? <Eye size={14} /> : <EyeOff size={14} />}
+                <span>{showOtherPositions ? '隐藏其他仓位' : '显示其他仓位'}</span>
+              </button>
+            )}
+            {chartLoading && displayedCandles.length > 0 ? (
+              <div className="posrev-venue-badge posrev-refreshing">更新中</div>
+            ) : displayedCandles.length > 0 ? (
+              <div
+                title={offsetTitle}
+                className={`posrev-venue-badge ${
+                  candleVenue === 'bitget' || candleVenue === 'gate' ? 'fallback' : ''
+                }`}
+              >
+                {sourceLabel}
+              </div>
+            ) : null}
+            {position.fills && position.fills.length >= 2 && (
+              <button
+                type="button"
+                className={`posrev-copy-chart posrev-trajectory-btn ${showTrajectory ? 'active' : ''}`}
+                onClick={() => setShowTrajectory((v) => !v)}
+                title={grouped ? '显示或隐藏当前单笔仓位的调仓轨迹' : '显示/隐藏分批调仓折线轨迹'}
+              >
+                <GitCommit size={14} />
+                <span>{showTrajectory ? '隐藏轨迹' : grouped ? '单笔轨迹' : '调仓轨迹'}</span>
+              </button>
+            )}
+            <button
+              type="button"
+              className="posrev-copy-chart"
+              onClick={copyChart}
+              disabled={copyingChart || displayedCandles.length === 0}
+              title="复制 K 线图到剪贴板"
+            >
+              {copyingChart ? <RefreshCw size={14} className="spin" /> : <Copy size={14} />}
+              <span>{copyingChart ? '复制中' : '复制图表'}</span>
+            </button>
+            <button type="button" className="posrev-copy-chart posrev-export-card" onClick={() => void exportCard()}
+              disabled={exportingCard || copyingChart || displayedCandles.length === 0}>
+              {exportingCard ? '导出中…' : '导出复盘卡片'}
+            </button>
+          </div>
+        </>}
         indicatorScope="position"
-        key={isCfdPosition(position) ? 'cfd' : 'perpetual'}
         candles={displayedCandles}
         symbol={symbol}
         interval={timeframe}
@@ -555,16 +499,7 @@ export function PositionReviewChart({
         isLoadingEarlier={isLoadingEarlier}
         onLoadLater={loadLater}
         isLoadingLater={isLoadingLater}
-        drawings={drawings}
-        activeDrawingTool={drawingReady ? activeTool : 'select'}
-        selectedDrawingId={selectedDrawingId}
-        magnetEnabled={magnetEnabled}
-        drawingVideoId={position.positionId}
-        onSelectDrawing={setSelectedDrawingId}
-        onSaveDrawing={saveDrawingState}
-        onDeleteDrawing={deleteDrawingById}
-        onToggleLockDrawing={toggleLockDrawing}
-        onDrawingComplete={handleDrawingComplete}
+        drawingWorkspace={drawingWorkspace}
         showVolume={!isCfdPosition(position)}
         sessionBands={sessionBands}
         showWeekendBands={showWeekendBands}
@@ -586,7 +521,7 @@ export function PositionReviewChart({
           )}
           <span>{chartError || `正在加载 ${displaySymbol} K 线...`}</span>
           {chartError && (
-            <button type="button" onClick={retryLoad}>
+            <button type="button" onClick={retryLoad} disabled={retrying}>
               重试
             </button>
           )}
@@ -595,8 +530,8 @@ export function PositionReviewChart({
       {chartWarning && !chartError && (
         <div className="bitlang-chart-status warning">
           <span>{chartWarning}</span>
-          {position.venue === 'exness' && candleVenue.startsWith('exness:') && (
-            <button type="button" onClick={retryLoad}>
+          {nativeExness && (
+            <button type="button" onClick={retryLoad} disabled={retrying}>
               重试
             </button>
           )}
@@ -606,17 +541,8 @@ export function PositionReviewChart({
   );
 }
 
-interface PositionMarkerEvent {
-  timeMs: number;
-  price: number | null;
-  label: string;
-  shortLabel: string;
-  side: 'buy' | 'sell';
-  key: string;
-}
-
-function buildPositionEvents(positions: ReviewPosition[]): PositionMarkerEvent[] {
-  const events: PositionMarkerEvent[] = [];
+function buildPositionEvents(positions: ReviewPosition[]): TradeMarkerEvent[] {
+  const events: TradeMarkerEvent[] = [];
   for (const position of positions) {
     const key = positionKey(position);
     const direction = position.side === 'long' ? '多' : '空';
@@ -640,89 +566,4 @@ function buildPositionEvents(positions: ReviewPosition[]): PositionMarkerEvent[]
     }
   }
   return events.sort((left, right) => left.timeMs - right.timeMs);
-}
-
-function buildPositionMarkers(
-  events: PositionMarkerEvent[],
-  selectedKeys: ReadonlySet<string>,
-  selectedOpen: boolean,
-  timeframe: ReviewTimeframe,
-  candles: Candlestick[],
-  displayedPricePrecision: number,
-  showOtherMarkerLabels: boolean
-): { markers: SeriesMarker<UTCTimestamp>[]; pricePoints: TradePricePoint[] } {
-  if (!candles.length) return { markers: [], pricePoints: [] };
-  const interval = timeframeMs(timeframe);
-  const markerTime = (eventTimeMs: number) => {
-    if (!Number.isFinite(eventTimeMs)) return null;
-    // Only attach events to their actual candle; unloaded ranges and gaps stay empty.
-    let low = 0;
-    let high = candles.length;
-    while (low < high) {
-      const middle = Math.floor((low + high) / 2);
-      if (candles[middle].timestampMs <= eventTimeMs) low = middle + 1;
-      else high = middle;
-    }
-    const candle = candles[low - 1];
-    if (!candle || eventTimeMs >= candle.timestampMs + interval) return null;
-    return timestampMsToUtcTimestamp(candle.timestampMs);
-  };
-  const markers: SeriesMarker<UTCTimestamp>[] = [];
-  const pricePoints: TradePricePoint[] = [];
-  const groupedMarkers = new Map<string, { marker: SeriesMarker<UTCTimestamp>; count: number }>();
-  // Search the sorted event index once; only visit events inside the loaded window.
-  let low = 0;
-  let high = events.length;
-  const fromMs = candles[0].timestampMs;
-  const toMs = candles[candles.length - 1].timestampMs + interval;
-  while (low < high) {
-    const middle = Math.floor((low + high) / 2);
-    if (events[middle].timeMs < fromMs) low = middle + 1;
-    else high = middle;
-  }
-  for (let index = low; index < events.length && events[index].timeMs < toMs; index += 1) {
-    const event = events[index];
-    const time = markerTime(event.timeMs);
-    if (time == null) continue;
-    const selected = selectedKeys.has(event.key);
-    const isBuy = event.side === 'buy';
-    if (event.price != null && Number.isFinite(event.price) && event.price > 0) {
-      pricePoints.push({
-        time, price: event.price, selected,
-        color: isBuy ? '#089981' : '#f23645',
-      });
-    }
-    const marker: SeriesMarker<UTCTimestamp> = {
-      time,
-      position: isBuy ? 'belowBar' : 'aboveBar',
-      color: isBuy ? '#089981' : '#f23645',
-      shape: isBuy ? 'arrowUp' : 'arrowDown',
-      size: selected ? 1.5 : 1,
-      text: selected
-        ? `${event.label} ${formatPrice(event.price, displayedPricePrecision)}`
-        : showOtherMarkerLabels ? event.shortLabel : '',
-    };
-    if (selectedKeys.size > 1 && selected) {
-      const groupKey = `${time}:${event.side}:${event.label}`;
-      const existing = groupedMarkers.get(groupKey);
-      if (existing) {
-        existing.count += 1;
-        existing.marker.text = `${event.label} ×${existing.count}`;
-        continue;
-      }
-      groupedMarkers.set(groupKey, { marker, count: 1 });
-    }
-    markers.push(marker);
-  }
-  if (selectedOpen && markerTime(Date.now()) != null) {
-    markers.push({
-      time: timestampMsToUtcTimestamp(candles[candles.length - 1].timestampMs),
-      position: 'aboveBar',
-      color: '#60a5fa',
-      shape: 'circle',
-      text: '现在',
-    });
-  }
-  // Event-to-candle mapping preserves time order; the last-candle marker is appended.
-  return { markers, pricePoints };
 }

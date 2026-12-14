@@ -1,11 +1,7 @@
 import { useEffect, useRef } from 'react';
-import type { IChartApi, Time } from 'lightweight-charts';
+import type { ChartView } from '@/chart/chart-view';
 import type { Candlestick } from '@/domain/candle';
 import type { ReviewTimeframe } from '@/domain/timeframe';
-import {
-  timestampMsToUtcTimestamp,
-  utcTimestampToTimestampMs,
-} from '@/chart/chart-time';
 import {
   listWeekendSessions,
   type UsSessionBand,
@@ -22,7 +18,7 @@ const SESSION_BAND_TIMEFRAMES = new Set<ReviewTimeframe>([
 ]);
 
 type Props = {
-  chart: IChartApi;
+  chart: ChartView;
   candles: Candlestick[];
   interval: ReviewTimeframe;
   themeMode: 'dark' | 'light';
@@ -42,12 +38,12 @@ function weekendFillColor(themeMode: 'dark' | 'light'): string {
 }
 
 function timestampToChartCoordinate(
-  chart: IChartApi,
+  chart: ChartView,
   candles: Candlestick[],
   timestampMs: number
 ): number | null {
-  const directCoordinate = chart.timeScale().timeToCoordinate(
-    timestampMsToUtcTimestamp(timestampMs)
+  const directCoordinate = chart.timeToCoordinate(
+    timestampMs
   );
   if (directCoordinate !== null) return directCoordinate;
   if (candles.length < 2) return null;
@@ -64,11 +60,11 @@ function timestampToChartCoordinate(
   const leftIndex = rightIndex - 1;
   const leftCandle = candles[leftIndex];
   const rightCandle = candles[rightIndex];
-  const leftCoordinate = chart.timeScale().timeToCoordinate(
-    timestampMsToUtcTimestamp(leftCandle.timestampMs)
+  const leftCoordinate = chart.timeToCoordinate(
+    leftCandle.timestampMs
   );
-  const rightCoordinate = chart.timeScale().timeToCoordinate(
-    timestampMsToUtcTimestamp(rightCandle.timestampMs)
+  const rightCoordinate = chart.timeToCoordinate(
+    rightCandle.timestampMs
   );
   if (leftCoordinate === null || rightCoordinate === null) return null;
 
@@ -100,18 +96,18 @@ function buildSessionBandCache(
 }
 
 function visibleTimeRangeMs(
-  chart: IChartApi,
+  chart: ChartView,
   candles: Candlestick[]
 ): { fromMs: number; toMs: number } | null {
-  const visible = chart.timeScale().getVisibleRange();
+  const visible = chart.getVisibleRange();
   if (
     visible &&
     typeof visible.from === 'number' &&
     typeof visible.to === 'number'
   ) {
     return {
-      fromMs: utcTimestampToTimestampMs(visible.from as Time),
-      toMs: utcTimestampToTimestampMs(visible.to as Time),
+      fromMs: visible.from,
+      toMs: visible.to,
     };
   }
   if (candles.length === 0) return null;
@@ -155,7 +151,7 @@ export function UsSessionBandsOverlay({
     let frame: number | null = null;
     const sessionBandCaches = new Map<TradingSession, SessionBandCache>();
     let weekendBandCache: SessionBandCache | null = null;
-    const timeScale = chart.timeScale();
+    const timeScale = chart;
     const host = canvas.parentElement;
     let cssWidth = host?.clientWidth ?? chart.chartElement().clientWidth;
     let cssHeight = host?.clientHeight ?? chart.chartElement().clientHeight;
@@ -278,14 +274,12 @@ export function UsSessionBandsOverlay({
 
     schedulePaint();
     timeScale.subscribeVisibleLogicalRangeChange(schedulePaint);
-    timeScale.subscribeSizeChange(schedulePaint);
 
     return () => {
       disposed = true;
       schedulePaintRef.current = null;
       resizeObserver?.disconnect();
       timeScale.unsubscribeVisibleLogicalRangeChange(schedulePaint);
-      timeScale.unsubscribeSizeChange(schedulePaint);
       if (frame !== null) {
         window.cancelAnimationFrame(frame);
         frame = null;

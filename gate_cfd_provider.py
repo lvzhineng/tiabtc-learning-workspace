@@ -126,12 +126,17 @@ class GateCfdMarketDataProvider:
         if start is not None:
             params["begin_time"] = start // 1000
         if end is not None:
-            params["end_time"] = end // 1000
+            # Cache windows include the final millisecond. Gate excludes the
+            # end second, including when paginating backwards with limit.
+            params["end_time"] = end // 1000 + 1
         # Gate rejects begin_time + end_time + limit together.
         if limit is not None and start is None:
             params["limit"] = min(self.PAGE_LIMIT, limit)
         try:
-            return self._request(symbol, params)
+            rows = self._request(symbol, params)
+            # Gate can round begin_time down to the containing candle.
+            return [row for row in rows if (start is None or row["timestamp"] >= start)
+                    and (end is None or row["timestamp"] <= end)]
         except GateCfdRequestError as error:
             message = str(error).lower()
             if interval != "5" or not ("kline" in message and any(word in message for word in ("unsupported", "not support", "不支持"))):
@@ -144,7 +149,7 @@ class GateCfdMarketDataProvider:
             while cursor <= end:
                 page_end = min(end, cursor + (self.PAGE_LIMIT - 1) * 60_000)
                 raw.extend(self.fetch(symbol, "1", start=cursor, end=page_end))
-                cursor = page_end + 1000
+                cursor = page_end + 1
             grouped = {}
             for row in raw:
                 stamp = row["timestamp"] // 300_000 * 300_000

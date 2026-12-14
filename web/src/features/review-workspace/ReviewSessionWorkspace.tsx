@@ -10,7 +10,7 @@ import { formatChartTime } from '@/chart/chart-time';
 import { readLocalUiState, writeLocalUiState } from '@/ui/persistence/local-ui-state';
 import { toast } from '@/ui/feedback/toast';
 import { ChartWorkspace } from './ChartWorkspace';
-import type { CfdSetupLink } from './cfd-setup-link';
+import type { TradeSetupLink } from './trade-setup-link';
 import '@/styles/review-sessions.css';
 
 export type ReviewArchiveSnapshot = {
@@ -29,19 +29,19 @@ type ArchiveError = {
 };
 
 export function ReviewSessionWorkspace({
-  initialVideoContext, themeMode = 'dark', market = 'perpetual', cfdSetup, cfdSetupWarning, onClearCfdSetup,
+  initialVideoContext, themeMode = 'dark', market = 'perpetual', tradeSetup, tradeSetupWarning, onClearTradeSetup,
 }: {
   initialVideoContext?: VideoReviewContext | null;
   themeMode?: 'dark' | 'light';
   market?: ReviewMarket;
-  cfdSetup?: CfdSetupLink | null;
-  cfdSetupWarning?: string | null;
-  onClearCfdSetup?: () => void;
+  tradeSetup?: TradeSetupLink | null;
+  tradeSetupWarning?: string | null;
+  onClearTradeSetup?: () => void;
 }) {
   const storageKey = `tiabtc-review-session-${market}-v1`;
   const [initialId] = useState(() => {
     const id = readLocalUiState(storageKey).id;
-    return !initialVideoContext && !onClearCfdSetup && typeof id === 'string' && /^[a-zA-Z0-9_-]{1,100}$/.test(id) ? id : '';
+    return !initialVideoContext && !onClearTradeSetup && typeof id === 'string' && /^[a-zA-Z0-9_-]{1,100}$/.test(id) ? id : '';
   });
   const [session, setSession] = useState<ReviewSession | null>(null);
   const [restoring, setRestoring] = useState(Boolean(initialId));
@@ -64,7 +64,7 @@ export function ReviewSessionWorkspace({
 
   const activate = useCallback((next: ReviewSession | null) => {
     if (!mountedRef.current) return;
-    onClearCfdSetup?.();
+    onClearTradeSetup?.();
     activeIdRef.current = next?.id ?? '';
     savedSignatureRef.current = next ? JSON.stringify(next.state) : '';
     snapshotRef.current = null;
@@ -73,7 +73,7 @@ export function ReviewSessionWorkspace({
     setError(null);
     setStatus(next ? '已保存' : '公共画线，尚未归档');
     writeLocalUiState(storageKey, { id: next?.id ?? '' });
-  }, [onClearCfdSetup, storageKey]);
+  }, [onClearTradeSetup, storageKey]);
 
   const flushState = useCallback(() => {
     if (timerRef.current !== null) window.clearTimeout(timerRef.current);
@@ -283,7 +283,7 @@ export function ReviewSessionWorkspace({
 
   return <ChartWorkspace key={session?.id ?? 'public'}
     initialSession={session} initialVideoContext={session ? session.state.videoContext : initialVideoContext}
-    cfdSetup={cfdSetup} cfdSetupWarning={cfdSetupWarning} onClearCfdSetup={onClearCfdSetup}
+    tradeSetup={tradeSetup} tradeSetupWarning={tradeSetupWarning} onClearTradeSetup={onClearTradeSetup}
     themeMode={themeMode} market={market} archiveControls={archiveControls}
     onArchiveSnapshotChange={onSnapshotChange} onBeginArchive={beginArchive} archiveBusy={busy} />;
 }

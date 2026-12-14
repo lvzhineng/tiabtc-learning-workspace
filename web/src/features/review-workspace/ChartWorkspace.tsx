@@ -2,7 +2,7 @@ import { TradingSessionControl } from '@/chart/TradingSessionControl';
 import { useEffect, useState, useCallback, useMemo, useRef, type ReactNode } from 'react';
 import type { ReviewSession, ReviewSessionState } from '@/api/review-session-api';
 import type { ReviewArchiveSnapshot } from './ReviewSessionWorkspace';
-import { cfdSetupDrawings, type CfdSetupLink } from './cfd-setup-link';
+import { TRADE_SETUP_LEVELS, tradeSetupDrawings, findTradeSetupEntryAnchor, type TradeSetupLink } from './trade-setup-link';
 import { serializeDrawing } from '@/features/drawings/drawing-engine';
 import {
   REVIEW_TIMEFRAMES,
@@ -17,6 +17,7 @@ import {
   type PerpetualSymbolSearchItem,
 } from '@/api/market-api';
 import { ChartCanvas } from '@/chart/ChartCanvas';
+import { lowerBoundCandle } from '@/chart/candle-retention';
 import { CFD_SYMBOLS, fetchCfdCatalog, type CfdSymbol } from '@/api/cfd-api';
 import { CfdSymbolPicker } from './CfdSymbolPicker';
 import { captureChartPng } from '@/chart/capture-chart-png';
@@ -25,7 +26,6 @@ import { computeReadoutInfo, type ReadoutInfo } from '@/chart/candlestick-readou
 import type { ReplayState } from '@/features/replay/replay-state';
 import {
   filterVisibleCandles,
-  findCandleCompletingAt,
   getNextCursorTimeMs,
   shouldPrefetchFuture,
 } from '@/features/replay/free-replay-logic';
@@ -33,19 +33,12 @@ import { FreeReplayPanel } from '@/features/replay/FreeReplayPanel';
 import { RandomReplayControl } from '@/features/replay/RandomReplayControl';
 import { US_DAY_TIMEFRAMES, type UsDayReplay } from '@/features/replay/us-day-replay';
 import { ReplayBookmarks } from '@/features/replay/ReplayBookmarks';
-import { DraggableDrawingToolbar } from '@/features/drawings/DraggableDrawingToolbar';
-import { DrawingObjectTreePanel } from '@/features/drawings/DrawingObjectTreePanel';
 import type { VideoReviewContext } from '@/domain/review-context';
 import { buildVideoPublishedMarker } from '@/chart/system-marker';
-import type { PositionToolParams } from '@/features/paper-trading/paper-trade-types';
-import type { PaperTrade } from '@/domain/paper-trade';
-import { calculateRR } from '@/features/paper-trading/paper-trade-logic';
-import { PaperTradingPanel } from '@/features/paper-trading/PaperTradingPanel';
 import { useCandleWorkspaceData } from './useCandleWorkspaceData';
 import { useReplayPartialCandle } from './useReplayPartialCandle';
 import { usePreviousDayCandles } from './usePreviousDayCandles';
 import { useDrawingWorkspace } from './useDrawingWorkspace';
-import { usePaperTrading } from './usePaperTrading';
 import { ChartReadoutBar } from './ChartReadoutBar';
 import { PerpetualSymbolSearchDialog } from './PerpetualSymbolSearchDialog';
 import {
@@ -60,8 +53,8 @@ import {
   Download,
   RefreshCw,
   Search,
-  Video,
   Target,
+  Video,
 } from 'lucide-react';
 import '@/styles/review-workspace.css';
 
@@ -77,9 +70,9 @@ interface ChartWorkspaceProps {
   themeMode?: 'dark' | 'light';
   market?: 'perpetual' | 'cfd';
   initialSession?: ReviewSession | null;
-  cfdSetup?: CfdSetupLink | null;
-  cfdSetupWarning?: string | null;
-  onClearCfdSetup?: () => void;
+  tradeSetup?: TradeSetupLink | null;
+  tradeSetupWarning?: string | null;
+  onClearTradeSetup?: () => void;
   archiveControls?: ReactNode;
   onArchiveSnapshotChange?: (snapshot: ReviewArchiveSnapshot) => void;
   onBeginArchive?: (state: ReviewSessionState) => Promise<void>;
@@ -91,9 +84,9 @@ export function ChartWorkspace({
   themeMode = 'dark',
   market = 'perpetual',
   initialSession = null,
-  cfdSetup,
-  cfdSetupWarning,
-  onClearCfdSetup,
+  tradeSetup,
+  tradeSetupWarning,
+  onClearTradeSetup,
   archiveControls,
   onArchiveSnapshotChange,
   onBeginArchive,
@@ -110,11 +103,11 @@ export function ChartWorkspace({
     () => initialSession ? {
       timeframe: initialSession.state.timeframe, timestampMs: initialSession.state.timestampMs,
       visibleSpan: initialSession.state.visibleSpan, replay: initialSession.state.replay,
-    } : cfdSetup ? {
-      timeframe: cfdSetup.timeframe, timestampMs: cfdSetup.entryTimeMs, visibleSpan: 80,
+    } : tradeSetup ? {
+      timeframe: tradeSetup.timeframe, timestampMs: tradeSetup.entryTimeMs, visibleSpan: 80,
       replay: {
-        startTimeMs: Math.max(MIN_REVIEW_TIMESTAMP_MS, cfdSetup.entryTimeMs - 6 * timeframeMs('60')),
-        cursorTimeMs: cfdSetup.entryTimeMs,
+        startTimeMs: Math.max(MIN_REVIEW_TIMESTAMP_MS, tradeSetup.entryTimeMs - 6 * timeframeMs('60')),
+        cursorTimeMs: tradeSetup.entryTimeMs,
         speed: 1,
       },
     } : loadStoredReviewLocation(market)
@@ -129,7 +122,7 @@ export function ChartWorkspace({
   const restoredFreeReplay = initialSession ? initialSession.state.replay : initialVideoContext
     ? null
     : initialLocation?.replay ?? null;
-  const restoredFocusTimeMs = cfdSetup?.entryTimeMs ?? (restoredFreeReplay && initialLocation
+  const restoredFocusTimeMs = tradeSetup?.entryTimeMs ?? (restoredFreeReplay && initialLocation
     ? restoredFreeReplay.cursorTimeMs - (initialSession ? 1 : timeframeMs(initialLocation.timeframe))
     : restoredTimestampMs);
   const [symbols, setSymbols] = useState<string[]>(isCfd ? CFD_SYMBOLS.map((item) => item.symbol) : ['BTCUSDT']);
@@ -138,11 +131,12 @@ export function ChartWorkspace({
   const [catalogWarning, setCatalogWarning] = useState<string | null>(null);
   const [catalogTrusted, setCatalogTrusted] = useState(false);
   const [catalogRefresh, setCatalogRefresh] = useState(0);
-  // A fresh backend has to register dynamic symbols from the directory first.
-  const waitingForSetupCatalog = Boolean(cfdSetup && (catalogLoading || catalogTrusted) &&
-    !cfdSymbols.some((item) => item.symbol === cfdSetup.symbol));
+  // A fresh Gate backend registers dynamic symbols when the directory arrives.
+  const waitingForSetupCatalog = Boolean(isCfd && tradeSetup && (catalogLoading || catalogTrusted) &&
+    !symbols.includes(tradeSetup.symbol));
+  const [linkedPerpetualSymbol] = useState(() => isCfd ? undefined : tradeSetup?.symbol);
   const [activeSymbol, setActiveSymbol] = useState<string>(
-    cfdSetup?.symbol ?? initialVideoContext?.symbol ?? initialUiPreferences.symbol
+    tradeSetup?.symbol ?? initialVideoContext?.symbol ?? initialUiPreferences.symbol
   );
   const [activeTimeframe, setActiveTimeframe] = useState<ReviewTimeframe>(
     initialLocation?.timeframe || '60'
@@ -160,6 +154,7 @@ export function ChartWorkspace({
   const [chartFocusTimeMs, setChartFocusTimeMs] = useState<number | null>(
     restoredFocusTimeMs
   );
+  const [focusRevision, setFocusRevision] = useState(0);
   const [timeframeSwitchAnchorTimeMs, setTimeframeSwitchAnchorTimeMs] =
     useState<number | null>(restoredFocusTimeMs);
   const lastPositionTimeMsRef = useRef<number | null>(
@@ -175,6 +170,10 @@ export function ChartWorkspace({
     timestampMs: restoredTimestampMs ?? Date.now(),
     visibleSpan: initialLocation?.visibleSpan ?? DEFAULT_REVIEW_VISIBLE_SPAN,
   }));
+  const viewportTimerRef = useRef<number | null>(null);
+  useEffect(() => () => {
+    if (viewportTimerRef.current !== null) window.clearTimeout(viewportTimerRef.current);
+  }, [activeSymbol, activeTimeframe]);
 
   const flushStoredReviewLocation = useCallback(() => {
     if (persistLocationTimerRef.current !== null) {
@@ -194,7 +193,7 @@ export function ChartWorkspace({
       visibleSpan = lastVisibleSpanRef.current,
       replay = replayMemoryRef.current
     ) => {
-      if (cfdSetup || !Number.isFinite(timestampMs) || timestampMs <= 0) return;
+      if (tradeSetup || !Number.isFinite(timestampMs) || timestampMs <= 0) return;
       const normalizedVisibleSpan = normalizeReviewVisibleSpan(visibleSpan);
       lastVisibleSpanRef.current = normalizedVisibleSpan;
       pendingLocationRef.current = {
@@ -209,7 +208,7 @@ export function ChartWorkspace({
         250
       );
     },
-    [cfdSetup, flushStoredReviewLocation]
+    [tradeSetup, flushStoredReviewLocation]
   );
 
   useEffect(() => {
@@ -222,7 +221,7 @@ export function ChartWorkspace({
 
   useEffect(() => {
     writeLocalUiState(isCfd ? 'tiabtc-cfd-ui-v1' : REVIEW_UI_STORAGE_KEY, {
-      symbol: initialVideoContext || cfdSetup ? initialUiPreferences.symbol : activeSymbol,
+      symbol: initialVideoContext || tradeSetup ? initialUiPreferences.symbol : activeSymbol,
       isLogScale,
       sessionBands,
       showWeekendBands,
@@ -231,7 +230,7 @@ export function ChartWorkspace({
     });
   }, [
     activeSymbol,
-    cfdSetup,
+    tradeSetup,
     initialUiPreferences.symbol,
     initialUiPreferences.showEma20,
     initialVideoContext,
@@ -248,10 +247,6 @@ export function ChartWorkspace({
   const chartAreaRef = useRef<HTMLDivElement | null>(null);
 
   const [showSymbolSearch, setShowSymbolSearch] = useState<boolean>(false);
-
-  // Paper Trading State
-  const [showPaperPanel, setShowPaperPanel] = useState<boolean>(false);
-  const [pendingPositionParams, setPendingPositionParams] = useState<PositionToolParams | null>(null);
 
   // Replay State Machine
   const [replayState, setReplayState] = useState<ReplayState>(() => {
@@ -283,8 +278,8 @@ export function ChartWorkspace({
     return { status: 'idle' };
   });
   const daySession = isCfd && replayState.status !== 'idle' ? replayState.daySession : undefined;
-  const [setupEntryStatus, setSetupEntryStatus] = useState<'pending' | 'ready' | 'missing'>(cfdSetup ? 'pending' : 'ready');
-  const setupEntryPending = Boolean(cfdSetup && setupEntryStatus === 'pending');
+  const [setupEntryStatus, setSetupEntryStatus] = useState<'pending' | 'ready' | 'missing'>(tradeSetup ? 'pending' : 'ready');
+  const setupEntryPending = Boolean(tradeSetup && setupEntryStatus === 'pending');
 
   useEffect(() => {
     if (replayState.status === 'idle') return;
@@ -304,7 +299,13 @@ export function ChartWorkspace({
   const handleViewportAnchorChange = useCallback(
     (timestampMs: number, visibleSpan: number) => {
       lastPositionTimeMsRef.current = timestampMs;
-      setArchiveViewport({ timestampMs, visibleSpan: normalizeReviewVisibleSpan(visibleSpan) });
+      // Keep navigation synchronous, but only serialize the archive once a
+      // drag settles instead of re-rendering the workspace on every frame.
+      if (viewportTimerRef.current !== null) window.clearTimeout(viewportTimerRef.current);
+      viewportTimerRef.current = window.setTimeout(() => {
+        viewportTimerRef.current = null;
+        setArchiveViewport({ timestampMs, visibleSpan: normalizeReviewVisibleSpan(visibleSpan) });
+      }, 100);
       scheduleStoredReviewLocation(
         activeTimeframe,
         timestampMs,
@@ -326,6 +327,8 @@ export function ChartWorkspace({
     retryLoad: handleRetryLoad,
     prefetchFuture: prefetchFutureCandles,
     previousReplayCursor,
+    checkingGap,
+    verifyReplayStep,
   } = useCandleWorkspaceData(
     activeSymbol,
     activeTimeframe,
@@ -335,23 +338,20 @@ export function ChartWorkspace({
     !waitingForSetupCatalog
   );
   useEffect(() => {
-    if (!cfdSetup || !setupEntryPending || loading || error) return;
-    const entryTimeMs = cfdSetup.entryTimeMs;
-    const step = timeframeMs(cfdSetup.timeframe);
-    const nextIndex = candles.findIndex((candle) => candle.timestampMs > entryTimeMs);
-    const entryCandle = nextIndex < 0 ? candles.at(-1) : candles[nextIndex - 1];
-    if (entryCandle && entryTimeMs < entryCandle.timestampMs + step) {
-      // The chart labels bars by open time, while replay reveals them at close.
-      const cursorTimeMs = entryCandle.timestampMs + step;
-      setChartFocusTimeMs(entryCandle.timestampMs);
-      setReplayState((current) => current.status === 'idle' ? current : {
-        ...current, cursorTimeMs, progressTimeMs: cursorTimeMs,
-      });
-      setSetupEntryStatus('ready');
-    } else {
+    if (!tradeSetup || !setupEntryPending || loading || error) return;
+    const entry = findTradeSetupEntryAnchor(candles, tradeSetup);
+    if (!entry?.containsEntry || entry.closeTimeMs > Date.now()) {
       setSetupEntryStatus('missing');
+      return;
     }
-  }, [candles, cfdSetup, error, loading, setupEntryPending]);
+    // The chart labels bars by open time, while replay reveals them at close.
+    const { bar, closeTimeMs } = entry;
+    setChartFocusTimeMs(bar.timestampMs);
+    setReplayState((current) => current.status === 'idle' ? current : {
+      ...current, cursorTimeMs: closeTimeMs, progressTimeMs: closeTimeMs,
+    });
+    setSetupEntryStatus('ready');
+  }, [candles, tradeSetup, error, loading, setupEntryPending]);
   // Gate serializes public requests; give today's candles priority.
   const previousDay = usePreviousDayCandles(activeSymbol, activeTimeframe, daySession?.date ?? null,
     !loading);
@@ -393,39 +393,14 @@ export function ChartWorkspace({
     replayState.status,
   ]);
 
-  const {
-    ready: drawingReady,
-    activeTool,
-    setActiveTool,
-    magnetEnabled,
-    toggleMagnet,
-    drawings,
-    allDrawings,
-    hideAllDrawings,
-    toggleHideAllDrawings,
-    hiddenDrawingIds,
-    toggleHideDrawing,
-    deleteDrawingById,
-    toggleLockDrawing,
-    isObjectTreeOpen,
-    toggleObjectTree,
-    selectedDrawingId,
-    setSelectedDrawingId,
-    saveDrawingState: handleSaveDrawingState,
-    deleteSelectedDrawing: handleDeleteSelectedDrawing,
-    clearAllDrawings: handleClearAllDrawings,
-    toggleLockSelected: handleToggleLockSelected,
-    undo: handleUndo,
-    redo: handleRedo,
-    flushDrawingSaves,
-    savingDrawings,
-  } = useDrawingWorkspace(activeSymbol, activeTimeframe,
+  const drawingWorkspace = useDrawingWorkspace(activeSymbol, activeTimeframe,
     initialSession ? 'session' : isCfd ? 'cfd' : 'server',
     initialSession ? { reviewSessionId: initialSession.id } : undefined,
     archiveBusy,
-    !waitingForSetupCatalog
+    !waitingForSetupCatalog && (isCfd || linkedPerpetualSymbol !== activeSymbol || !setupEntryPending)
   );
-  const setupDrawings = useMemo(() => cfdSetup ? cfdSetupDrawings(cfdSetup) : [], [cfdSetup]);
+  const { drawings, ready: drawingReady, selectedDrawingId, flushDrawingSaves, savingDrawings } = drawingWorkspace;
+  const setupDrawings = useMemo(() => tradeSetup ? tradeSetupDrawings(tradeSetup) : [], [tradeSetup]);
   const archiveState = useMemo<ReviewSessionState>(() => ({
     symbol: activeSymbol, timeframe: activeTimeframe,
     timestampMs: Math.min(Date.now(), replayState.status === 'idle'
@@ -440,20 +415,10 @@ export function ChartWorkspace({
   }), [activeSymbol, activeTimeframe, archiveViewport, replayState, isLogScale, sessionBands, showWeekendBands]);
   useEffect(() => {
     onArchiveSnapshotChange?.({
-      state: archiveState, drawings: [...allDrawings, ...setupDrawings].map(serializeDrawing),
+      state: archiveState, drawings: [...drawings, ...setupDrawings].map(serializeDrawing),
       ready: drawingReady && !loading && !setupEntryPending, flushDrawings: flushDrawingSaves, savingDrawings,
     });
-  }, [archiveState, allDrawings, setupDrawings, drawingReady, loading, setupEntryPending, flushDrawingSaves, savingDrawings, onArchiveSnapshotChange]);
-  const handleDrawingComplete = useCallback(() => {
-    setActiveTool('select');
-  }, [setActiveTool]);
-  const {
-    trades: paperTrades,
-    createTrade: createPaperTrade,
-    closeTrade: handleClosePaperTrade,
-    removeTrade: handleDeletePaperTrade,
-    checkTriggers: checkOpenTradesTriggers,
-  } = usePaperTrading(activeSymbol, activeTimeframe, replayState, !isCfd);
+  }, [archiveState, drawings, setupDrawings, drawingReady, loading, setupEntryPending, flushDrawingSaves, savingDrawings, onArchiveSnapshotChange]);
   const replayDataContextKey =
     replayState.status === 'idle'
       ? 'live'
@@ -463,13 +428,13 @@ export function ChartWorkspace({
     (nextTimeframe: ReviewTimeframe) => {
       if (daySession && !US_DAY_TIMEFRAMES.includes(nextTimeframe)) return;
       if (nextTimeframe === activeTimeframe) return;
-      onClearCfdSetup?.();
+      onClearTradeSetup?.();
       const selectedDrawing = drawings.find(
         (drawing) => drawing.id === selectedDrawingId
       );
-      const drawingAnchorTimeMs =
-        selectedDrawing?.points[selectedDrawing.points.length - 1]
-          ?.timestampMs ?? null;
+      // Anchored text and notes store a screen fraction instead of a date.
+      const lastAnchor = selectedDrawing?.points.at(-1)?.timestampMs;
+      const drawingAnchorTimeMs = lastAnchor != null && lastAnchor > 1 ? lastAnchor : null;
       const replayAnchorTimeMs =
         replayState.status === 'idle' ? null : replayState.cursorTimeMs;
       // Keep an explicit review anchor (drawing / replay / double-click focus).
@@ -491,7 +456,7 @@ export function ChartWorkspace({
       daySession,
       chartFocusTimeMs,
       drawings,
-      onClearCfdSetup,
+      onClearTradeSetup,
       replayState,
       scheduleStoredReviewLocation,
       selectedDrawingId,
@@ -501,7 +466,7 @@ export function ChartWorkspace({
   const handleSymbolChange = useCallback(
     (nextSymbol: string, options?: { resetToLatest?: boolean }) => {
       if (nextSymbol === activeSymbol) return;
-      onClearCfdSetup?.();
+      onClearTradeSetup?.();
       if (initialSession && onBeginArchive) {
         void onBeginArchive({
           ...archiveState, symbol: nextSymbol, videoContext: null,
@@ -556,7 +521,7 @@ export function ChartWorkspace({
       isCfd,
       initialSession,
       onBeginArchive,
-      onClearCfdSetup,
+      onClearTradeSetup,
       archiveState,
       daySession,
     ]
@@ -580,8 +545,8 @@ export function ChartWorkspace({
   // Load symbol list on mount
   useEffect(() => {
     let cancelled = false;
+    setCatalogLoading(true);
     if (isCfd) {
-      setCatalogLoading(true);
       void fetchCfdCatalog(catalogRefresh > 0).then((catalog) => {
         if (cancelled) return;
         setCfdSymbols(catalog.symbols);
@@ -599,28 +564,30 @@ export function ChartWorkspace({
     void fetchSymbols()
       .then((list) => {
         if (cancelled) return;
-        if (list && list.length > 0) {
+        if (list.length > 0) {
           setSymbols(list);
-          setActiveSymbol((current) =>
-            initialSession || list.includes(current) ? current : list[0]
-          );
+          setCatalogTrusted(true);
         }
       })
       .catch((err) => {
+        if (!cancelled) setCatalogTrusted(false);
         console.warn('拉取 Symbol 列表失败:', err);
-      });
+      }).finally(() => { if (!cancelled) setCatalogLoading(false); });
     return () => { cancelled = true; };
-  }, [isCfd, initialSession?.id, catalogRefresh]);
+  }, [isCfd, catalogRefresh]);
 
   useEffect(() => {
     // The server includes known historical scopes. A symbol absent from a
     // successful fresh directory and local history is an orphaned preference.
     // Offline/stale directories and archived sessions must retain their scope.
-    if (!isCfd || catalogLoading || !catalogTrusted || initialSession ||
-      cfdSymbols.some((item) => item.symbol === activeSymbol)) return;
+    if (catalogLoading || !catalogTrusted || initialSession || symbols.includes(activeSymbol)) return;
+    if (!isCfd) {
+      if (activeSymbol !== linkedPerpetualSymbol) setActiveSymbol(symbols[0]);
+      return;
+    }
     const fallback = cfdSymbols.find((item) => item.symbol === 'XAUUSD') ?? cfdSymbols[0];
     if (!fallback) return;
-    onClearCfdSetup?.();
+    onClearTradeSetup?.();
     const now = Date.now();
     replayMemoryRef.current = null;
     setReplayState({ status: 'idle' });
@@ -629,42 +596,17 @@ export function ChartWorkspace({
     lastPositionTimeMsRef.current = now;
     setActiveSymbol(fallback.symbol);
     scheduleStoredReviewLocation(activeTimeframe, now);
-    toast.warning(cfdSetup ? `Gate CFD 品种目录中没有 ${activeSymbol}，已切换到 ${fallback.name}。`
+    toast.warning(tradeSetup ? `Gate CFD 品种目录中没有 ${activeSymbol}，已切换到 ${fallback.name}。`
       : `上次选择的品种已失效，已切换到 ${fallback.name}。`);
-  }, [activeSymbol, activeTimeframe, catalogLoading, catalogTrusted, cfdSetup, cfdSymbols, initialSession, isCfd, onClearCfdSetup, scheduleStoredReviewLocation]);
+  }, [activeSymbol, activeTimeframe, catalogLoading, catalogTrusted, symbols, tradeSetup, cfdSymbols, initialSession, isCfd, linkedPerpetualSymbol, onClearTradeSetup, scheduleStoredReviewLocation]);
 
   useEffect(() => {
     setHoveredCandle(null);
   }, [activeSymbol, activeTimeframe, replayDataContextKey]);
 
-  // Paper Trade CRUD Actions
-  const handleCreatePaperTrade = useCallback(
-    async (
-      tradeDraft: Omit<
-        PaperTrade,
-        'id' | 'createdAt' | 'closedAt'
-      >
-    ) => {
-      if (await createPaperTrade(tradeDraft)) {
-        setPendingPositionParams(null);
-      }
-    },
-    [createPaperTrade]
-  );
-
-  const handleCreateTradeFromPosition = useCallback((params: PositionToolParams) => {
-    setPendingPositionParams(params);
-    setShowPaperPanel(true);
-  }, []);
-  const togglePaperPanel = useCallback(() => {
-    setShowPaperPanel((visible) => !visible);
-  }, []);
-  const closePaperPanel = useCallback(() => {
-    setShowPaperPanel(false);
-  }, []);
-
   // Replay Actions
   const handleStartReplay = (symbol: string, startTimeMs: number, timeframe = activeTimeframe, session?: UsDayReplay) => {
+    onClearTradeSetup?.();
     if (onBeginArchive) {
       void onBeginArchive({
         ...archiveState, symbol, timeframe, timestampMs: startTimeMs, videoContext: null,
@@ -703,11 +645,13 @@ export function ChartWorkspace({
       Date.now(), lastCandleTimeMs,
       Math.max(firstCandleTimeMs, requestedAnchorTimeMs)
     );
-    const nextCursorTimeMs = Math.min(Date.now(), getNextCursorTimeMs(
+    const candidate = Math.min(Date.now(), getNextCursorTimeMs(
       candles,
       anchorTimeMs,
       activeTimeframe
     ));
+    // An anchor inside a break must enter replay before crossing it.
+    const nextCursorTimeMs = candidate - anchorTimeMs > timeframeMs(activeTimeframe) ? anchorTimeMs : candidate;
 
     if (onBeginArchive) {
       void onBeginArchive({
@@ -733,7 +677,7 @@ export function ChartWorkspace({
   }, [activeSymbol, activeTimeframe, candles, chartFocusTimeMs, loading, archiveState, onBeginArchive, archiveBusy]);
 
   const handleStopReplay = () => {
-    onClearCfdSetup?.();
+    onClearTradeSetup?.();
     const lastReplayTimeMs =
       replayState.status === 'idle'
         ? lastPositionTimeMsRef.current
@@ -792,7 +736,7 @@ export function ChartWorkspace({
   );
 
   const handleNextBar = useCallback(() => {
-    if (replayState.status === 'idle' || archiveBusy || loading || setupEntryPending) return;
+    if (replayState.status === 'idle' || archiveBusy || loading || setupEntryPending || checkingGap) return;
     if (daySession && replayState.cursorTimeMs >= daySession.toMs) return;
     const nextCursorMs = getNextCursorTimeMs(
       candles,
@@ -822,20 +766,15 @@ export function ChartWorkspace({
       return;
     }
 
-    if (!isCfd && nextCursorMs - replayState.cursorTimeMs > timeframeMs(activeTimeframe)) {
-      setReplayState((prev) => prev.status === 'idle' ? prev : { ...prev, status: 'paused' });
-      toast.warning('当前复盘时间附近存在 K 线缺口，已暂停推进，请重试加载。');
+    if (nextCursorMs - replayState.cursorTimeMs > timeframeMs(activeTimeframe)) {
+      void verifyReplayStep(replayState.cursorTimeMs, nextCursorMs).then((verified) => {
+        setReplayState(prev => {
+          if (prev !== replayState) return prev;
+          if (verified === null) return { ...replayState, status: 'paused' };
+          return { ...replayState, cursorTimeMs: verified, progressTimeMs: Math.max(replayState.progressTimeMs, verified) };
+        });
+      });
       return;
-    }
-
-    // Check TP/SL trigger on new candle
-    const nextCandle = findCandleCompletingAt(
-      candles,
-      nextCursorMs,
-      activeTimeframe
-    );
-    if (nextCandle) {
-      checkOpenTradesTriggers(nextCandle);
     }
 
     setReplayState((prev) => {
@@ -854,18 +793,18 @@ export function ChartWorkspace({
   }, [
     activeTimeframe,
     candles,
-    isCfd,
     replayState,
     setupEntryPending,
     prefetchFutureCandles,
-    checkOpenTradesTriggers,
+    checkingGap,
+    verifyReplayStep,
     archiveBusy,
     loading,
     daySession,
   ]);
 
   const handlePrevBar = useCallback(() => {
-    if (replayState.status === 'idle' || archiveBusy || setupEntryPending) return;
+    if (replayState.status === 'idle' || archiveBusy || setupEntryPending || checkingGap) return;
     const cursor = replayState.cursorTimeMs;
     const start = replayState.startTimeMs;
     setReplayState((prev) => prev.status === 'idle' ? prev : { ...prev, status: 'paused' });
@@ -874,7 +813,7 @@ export function ChartWorkspace({
       setReplayState((prev) => prev.status === 'idle' || prev.cursorTimeMs !== cursor || prev.startTimeMs !== start
         ? prev : { ...prev, status: 'paused', cursorTimeMs: previous });
     });
-  }, [previousReplayCursor, replayState, archiveBusy, setupEntryPending]);
+  }, [previousReplayCursor, replayState, archiveBusy, setupEntryPending, checkingGap]);
 
   const handleTogglePlay = useCallback(() => {
     if (archiveBusy) return;
@@ -990,10 +929,35 @@ export function ChartWorkspace({
   const visibleCandles = useMemo(() => daySession
     ? [...previousDay.candles, ...revealedCandles] : revealedCandles,
     [daySession, previousDay.candles, revealedCandles]);
-  const visibleCandleMap = useMemo(
-    () => new Map(visibleCandles.map((bar) => [bar.timestampMs, bar])),
-    [visibleCandles]
-  );
+  const setupEntryMarker = useMemo(() => {
+    if (!tradeSetup || loading || replayCursorTimeMs === null ||
+      replayCursorTimeMs < tradeSetup.entryTimeMs) return undefined;
+    const anchor = findTradeSetupEntryAnchor(revealedCandles, tradeSetup);
+    if (!anchor) return undefined;
+    const inGap = !anchor.containsEntry;
+    // A short gap can be positioned from the preceding real bar. During
+    // longer market closures the plan remains readable in the summary.
+    if (inGap && tradeSetup.entryTimeMs >= anchor.closeTimeMs + timeframeMs(tradeSetup.timeframe)) return undefined;
+    const price = tradeSetup.prices.entry;
+    const direction = tradeSetup.side === 'long' ? '做多' : tradeSetup.side === 'short' ? '做空' : '';
+    const label = `${inGap ? '计划' : ''}${direction}入场`;
+    return {
+      timestampMs: inGap ? tradeSetup.entryTimeMs : anchor.bar.timestampMs,
+      inGap,
+      price,
+      label: price === undefined ? `${label}时间` : `${label} · ${price}`,
+      color: TRADE_SETUP_LEVELS[0].color,
+    };
+  }, [tradeSetup, loading, replayCursorTimeMs, revealedCandles]);
+  const setupEntryWarning = tradeSetup && setupEntryStatus === 'missing' &&
+    (!setupEntryMarker || setupEntryMarker.inGap)
+    ? `入场时间暂无对应的 ${isCfd ? 'Gate CFD' : 'Bybit'} K 线，交易计划中的价位仍可查看。`
+    : null;
+  const handleLocateSetupEntry = () => {
+    if (!setupEntryMarker) return;
+    setChartFocusTimeMs(setupEntryMarker.timestampMs);
+    setFocusRevision((current) => current + 1);
+  };
   const dayPriceRange = useMemo(() => {
     if (!daySession) return undefined;
     let minValue = Infinity;
@@ -1010,9 +974,9 @@ export function ChartWorkspace({
     }
     return Number.isFinite(minValue) && Number.isFinite(maxValue) ? { minValue, maxValue } : undefined;
   }, [revealedCandles, activeTimeframe, daySession, previousDay.candles]);
-  const displayCandle =
-    (hoveredCandle ? visibleCandleMap.get(hoveredCandle.timestampMs) : null) ||
-    (visibleCandles.length > 0 ? visibleCandles[visibleCandles.length - 1] : null);
+  const hoveredBar = hoveredCandle ? visibleCandles[lowerBoundCandle(visibleCandles, hoveredCandle.timestampMs)] : null;
+  const displayCandle = hoveredBar && hoveredBar.timestampMs === hoveredCandle?.timestampMs
+    ? hoveredBar : visibleCandles.at(-1);
   const candleCountdownMs = replayCursorTimeMs !== null && partialReplay.candle
     ? partialReplay.candle.timestampMs + timeframeMs(activeTimeframe) - replayCursorTimeMs
     : null;
@@ -1082,62 +1046,7 @@ export function ChartWorkspace({
     return computeReadoutInfo(displayCandle, displayedPricePrecision);
   }, [displayCandle, displayedPricePrecision]);
 
-  const selectedDrawing = useMemo(
-    () => drawings.find((drawing) => drawing.id === selectedDrawingId),
-    [drawings, selectedDrawingId]
-  );
-  const selectedLocked = Boolean(selectedDrawing?.locked);
-
-  // Extract selected position parameters if user selected a long/short position drawing
-  const selectedPositionInfo: PositionToolParams | null = useMemo(() => {
-    if (!selectedDrawing) return null;
-    const type = selectedDrawing.toolType;
-    if (type !== 'long-position' && type !== 'short-position' && type !== 'LongPosition' && type !== 'ShortPosition') {
-      return null;
-    }
-    const pts = selectedDrawing.points;
-    if (pts.length < 2) return null;
-
-    const isLong = type === 'long-position' || type === 'LongPosition';
-    const entryPrice = pts[0].price;
-    const targetPrice = pts[1].price;
-    const stopPrice = pts.length >= 3 ? pts[2].price : pts[0].price * (isLong ? 0.98 : 1.02);
-
-    const rrRatio = calculateRR(isLong ? 'LONG' : 'SHORT', entryPrice, targetPrice, stopPrice);
-
-    return {
-      type: isLong ? 'LONG' : 'SHORT',
-      entryPrice,
-      tpPrice: targetPrice,
-      slPrice: stopPrice,
-      rrRatio,
-    };
-  }, [selectedDrawing]);
-
   const activeVideoTitle = videoReplayContext?.title || null;
-
-  const drawingToolbar = <DraggableDrawingToolbar
-        storageKey={isCfd ? 'tiabtc-cfd-drawing-toolbar-pos-v1' : undefined}
-        disabled={!drawingReady}
-        activeTool={activeTool}
-        magnetEnabled={magnetEnabled}
-        selectedDrawingId={selectedDrawingId}
-        selectedLocked={selectedLocked}
-        selectedPositionInfo={selectedPositionInfo}
-        hideAllDrawings={hideAllDrawings}
-        isObjectTreeOpen={isObjectTreeOpen}
-        onSelectTool={setActiveTool}
-        onToggleMagnet={toggleMagnet}
-        onToggleHideAllDrawings={toggleHideAllDrawings}
-        onToggleObjectTree={toggleObjectTree}
-        onUndo={handleUndo}
-        onRedo={handleRedo}
-        onToggleLock={handleToggleLockSelected}
-        onDeleteSelected={handleDeleteSelectedDrawing}
-        onClearAll={handleClearAllDrawings}
-        onOpenPaperTrading={isCfd ? undefined : togglePaperPanel}
-        onCreatePaperTradeFromPosition={isCfd ? undefined : handleCreateTradeFromPosition}
-      />;
 
   return (
     <div ref={workspaceRootRef} aria-busy={archiveBusy} className={`review-workspace${isCfd ? ' review-workspace-cfd' : ''}`}>
@@ -1156,14 +1065,6 @@ export function ChartWorkspace({
           <span>正在复盘视频: {activeVideoTitle}</span>
         </div>
       )}
-      {cfdSetup && (
-        <div className="review-video-banner">
-          <Target size={14} color="var(--accent-blue)" />
-          <span>策略审批{cfdSetup.id && ` · ${cfdSetup.id}`} · {cfdSetup.symbol}
-            {cfdSetup.side && ` · ${cfdSetup.side === 'long' ? '多' : '空'}`} · 入场 {formatChartTime(cfdSetup.entryTimeMs)}</span>
-        </div>
-      )}
-
       <div className="review-toolbar">
         <div className="review-toolbar-left">
           {isCfd ? (
@@ -1221,7 +1122,7 @@ export function ChartWorkspace({
           />
           <FreeReplayPanel
             replayState={replayState}
-            visibleCandleTimeMs={cfdSetup ? revealedCandles.at(-1)?.timestampMs : undefined}
+            visibleCandleTimeMs={tradeSetup ? revealedCandles.at(-1)?.timestampMs : undefined}
             activeSymbol={activeSymbol}
             activeTimeframe={activeTimeframe}
             onStartReplay={handleStartReplay}
@@ -1236,18 +1137,9 @@ export function ChartWorkspace({
 
         <div className="review-toolbar-right">
           {archiveControls}
-          {!isCfd && <button
-            type="button"
-            className={`ui-btn ${showPaperPanel ? 'ui-btn-active' : ''}`}
-            onClick={togglePaperPanel}
-          >
-            <Target size={13} />
-            <span>
-              模拟交易 {paperTrades.length > 0 && `(${paperTrades.length})`}
-            </span>
-          </button>}
-
           <details className="review-toolbar-more" onKeyDown={(event) => {
+            // Once closed, the summary keeps focus but replay owns the arrows.
+            if (!event.currentTarget.open && (event.key === 'ArrowRight' || event.key === 'ArrowLeft')) return;
             event.stopPropagation();
             if (event.key === 'Escape') {
               event.preventDefault();
@@ -1306,11 +1198,41 @@ export function ChartWorkspace({
         showVolume={!isCfd}
       />
 
-      {(cfdSetupWarning || (cfdSetup && setupEntryStatus === 'missing')) && (
+      {tradeSetup && (
+        <section className="review-setup-banner" aria-label="交易计划">
+          <div className="review-setup-heading">
+            <Target size={15} color="var(--accent-blue)" aria-hidden="true" />
+            <strong>交易计划 · {tradeSetup.symbol}</strong>
+            <span>{isCfd ? 'Gate CFD' : 'Bybit USDT 永续'}</span>
+            {tradeSetup.side && <span>{tradeSetup.side === 'long' ? '做多' : '做空'}</span>}
+            {tradeSetup.id && <span className="review-setup-id" title={tradeSetup.id}>{tradeSetup.id}</span>}
+            <time dateTime={new Date(tradeSetup.entryTimeMs).toISOString()}>
+              入场时间 {formatChartTime(tradeSetup.entryTimeMs)}
+            </time>
+          </div>
+          <dl className="review-setup-prices">
+            {TRADE_SETUP_LEVELS.map(({ key, label, color }) => {
+              const price = tradeSetup.prices[key];
+              if (price === undefined && key !== 'entry') return null;
+              return (
+                <div key={key} className={key === 'entry' ? 'review-setup-entry' : undefined}>
+                  <dt><span style={{ backgroundColor: color }} aria-hidden="true" />{key === 'entry' ? '入场价' : label}</dt>
+                  <dd>{price ?? '未提供'}</dd>
+                </div>
+              );
+            })}
+          </dl>
+          <button type="button" className="ui-btn review-setup-locate"
+            onClick={handleLocateSetupEntry} disabled={!setupEntryMarker}>
+            定位入场
+          </button>
+        </section>
+      )}
+
+      {(tradeSetupWarning || setupEntryWarning) && (
         <div className="review-banner-warning" role="status">
           <AlertCircle size={14} />
-          <span>{[cfdSetupWarning, cfdSetup && setupEntryStatus === 'missing'
-            ? '入场时间没有对应的已收盘 Gate CFD K 线，当前仅显示入场前可用行情。' : null].filter(Boolean).join(' ')}</span>
+          <span>{[tradeSetupWarning, setupEntryWarning].filter(Boolean).join(' ')}</span>
         </div>
       )}
 
@@ -1340,52 +1262,7 @@ export function ChartWorkspace({
       )}
 
       <div ref={chartAreaRef} className="review-chart-area">
-        {drawingToolbar}
-        {isObjectTreeOpen && (
-          <DrawingObjectTreePanel
-            drawings={allDrawings}
-            selectedDrawingId={selectedDrawingId}
-            hiddenDrawingIds={hiddenDrawingIds}
-            onSelectDrawing={setSelectedDrawingId}
-            onToggleHideDrawing={toggleHideDrawing}
-            onToggleLockDrawing={toggleLockDrawing}
-            onDeleteDrawing={deleteDrawingById}
-            onClearAllDrawings={handleClearAllDrawings}
-            onClose={toggleObjectTree}
-          />
-        )}
-        {!isCfd && showPaperPanel && (
-          <PaperTradingPanel
-            symbol={activeSymbol}
-            currentPrice={displayCandle?.close || 0}
-            trades={paperTrades}
-            pendingPositionParams={pendingPositionParams}
-            onClosePanel={closePaperPanel}
-            onCreateTrade={handleCreatePaperTrade}
-            onCloseTrade={handleClosePaperTrade}
-            onDeleteTrade={handleDeletePaperTrade}
-          />
-        )}
-        <button
-          type="button"
-          className="ui-btn review-copy-chart"
-          onClick={copyChart}
-          disabled={copyingChart || loading || visibleCandles.length === 0}
-          title="复制当前 K 线图到剪贴板"
-        >
-          {copyingChart ? <RefreshCw size={13} className="spin" /> : <Copy size={13} />}
-          <span>{copyingChart ? '复制中' : '复制图表'}</span>
-        </button>
-        {isCfd && <button
-          type="button"
-          className="ui-btn review-copy-chart review-export-chart"
-          onClick={exportChart}
-          disabled={exportingChart || loading || visibleCandles.length === 0}
-          title="下载当前 K 线图为 PNG 图片"
-        >
-          {exportingChart ? <RefreshCw size={13} className="spin" /> : <Download size={13} />}
-          <span>{exportingChart ? '导出中' : '导出图片'}</span>
-        </button>}
+        {checkingGap && <div className="review-chart-loading-chip" role="status">正在核验行情缺口…</div>}
         {loading && candles.length === 0 && (
           <div className="review-chart-loading">
             <RefreshCw size={20} className="spin" color="var(--accent-blue)" />
@@ -1397,17 +1274,10 @@ export function ChartWorkspace({
             纽约 {daySession.date} 09:30 开盘 · 按右方向键或播放，揭示第一根已收盘 K 线
           </div>
         )}
-        {daySession && (previousDay.loading || previousDay.warning || previousDay.emaLoading || previousDay.emaWarning) && (
+        {daySession && (previousDay.loading || previousDay.warning) && (
           <div className="review-chart-loading-chip" role="status" style={{ top: 58 }}>
-            <span>{previousDay.loading ? '正在加载前一交易日K线与高低点…' : previousDay.warning ||
-              (previousDay.emaLoading ? '正在预热 EMA 20 / 60 / 120…' : previousDay.emaWarning)}</span>
-            {(previousDay.warning || previousDay.emaWarning) && <button type="button" className="ui-btn" onClick={previousDay.retry}>重试</button>}
-          </div>
-        )}
-        {loading && candles.length > 0 && (
-          <div className="review-chart-loading-chip">
-            <RefreshCw size={14} className="spin" color="var(--accent-blue)" />
-            <span>正在切换周期...</span>
+            <span>{previousDay.warning || '正在加载前一交易日行情…'}</span>
+            {previousDay.warning && <button type="button" className="ui-btn" onClick={previousDay.retry}>重试</button>}
           </div>
         )}
         {!loading && (partialReplay.loading || partialReplay.warning) && (
@@ -1418,20 +1288,40 @@ export function ChartWorkspace({
         )}
 
         <ChartCanvas
+          key={drawingWorkspace.key}
+          toolbarActions={<>
+            <button
+              type="button"
+              className="ui-btn review-copy-chart"
+              onClick={copyChart}
+              disabled={copyingChart || loading || visibleCandles.length === 0}
+              title="复制当前 K 线图到剪贴板"
+            >
+              {copyingChart ? <RefreshCw size={13} className="spin" /> : <Copy size={13} />}
+              <span>{copyingChart ? '复制中' : '复制图表'}</span>
+            </button>
+            {isCfd && <button
+              type="button"
+              className="ui-btn review-copy-chart review-export-chart"
+              onClick={exportChart}
+              disabled={exportingChart || loading || visibleCandles.length === 0}
+              title="下载当前 K 线图为 PNG 图片"
+            >
+              {exportingChart ? <RefreshCw size={13} className="spin" /> : <Download size={13} />}
+              <span>{exportingChart ? '导出中' : '导出图片'}</span>
+            </button>}
+          </>}
           candles={visibleCandles}
-          pricePrecision={cfdPricePrecision}
+          pricePrecision={displayedPricePrecision}
           candleCountdownMs={candleCountdownMs}
           symbol={activeSymbol}
           interval={activeTimeframe}
           isLogScale={isLogScale}
           themeMode={themeMode}
           focusTimeMs={chartFocusTimeMs}
-          focusAnchorRatio={daySession ? 0.15 : undefined}
+          focusAnchorRatio={daySession ? 0.15 : tradeSetup ? 0.6 : undefined}
+          focusRevision={focusRevision}
           indicatorScope={market}
-          emaReady={!daySession || (!previousDay.loading && !previousDay.warning && !previousDay.emaLoading && previousDay.candles.length > 0)}
-          emaLoading={Boolean(daySession && previousDay.emaLoading)}
-          emaWarning={daySession ? previousDay.warning || previousDay.emaWarning : null}
-          emaWarmupCandles={daySession ? previousDay.emaCandles : undefined}
           previousDayCandles={daySession ? previousDay.candles : undefined}
           barCountSession={showBarCount ? daySession : undefined}
           fixedPriceRange={dayPriceRange}
@@ -1446,17 +1336,9 @@ export function ChartWorkspace({
           isLoadingEarlier={isLoadingEarlier}
           onLoadLater={replayState.status === 'idle' ? handleLoadLater : undefined}
           isLoadingLater={isLoadingLater}
-          drawings={drawings}
-          referenceDrawings={hideAllDrawings ? undefined : setupDrawings}
-          activeDrawingTool={drawingReady ? activeTool : 'select'}
-          selectedDrawingId={selectedDrawingId}
-          magnetEnabled={magnetEnabled}
-          drawingVideoId="__global__"
-          onSelectDrawing={setSelectedDrawingId}
-          onSaveDrawing={handleSaveDrawingState}
-          onDeleteDrawing={deleteDrawingById}
-          onToggleLockDrawing={toggleLockDrawing}
-          onDrawingComplete={handleDrawingComplete}
+          drawingWorkspace={drawingWorkspace}
+          referenceDrawings={setupDrawings}
+          entryMarker={setupEntryMarker}
           showVolume={!isCfd}
           sessionBands={daySession ? [] : sessionBands}
           showWeekendBands={!daySession && showWeekendBands}

@@ -63,7 +63,7 @@ class ExnessReplayData:
             connection.execute("INSERT INTO exness_market_cache_ranges VALUES (?, ?, ?, ?, ?, ?)",
                                (scope, symbol, interval, left, right, time.time()))
 
-    def load_window(self, symbol, interval, start, end, *, offline=False):
+    def load_window(self, symbol, interval, start, end, *, offline=False, retry=False):
         if interval not in INTERVAL_MS:
             raise ValueError("不支持该Exness K线周期")
         step = INTERVAL_MS[interval]
@@ -90,7 +90,7 @@ class ExnessReplayData:
                 if missing and offline:
                     raise RuntimeError("离线模式：仅显示本机已有Exness行情")
                 previous = self.failures.get(key)
-                if missing and previous and time.monotonic() < previous[0]:
+                if missing and previous and not retry and time.monotonic() < previous[0]:
                     raise RuntimeError(previous[1])
                 for left, right in missing:
                     cursor = left
@@ -117,7 +117,7 @@ class ExnessReplayData:
         return {"candles": rows, "source": "exness", "candleVenue": scope,
                 "volumeAvailable": False, "warning": warning, "priceType": "bid"}
 
-    def load_edge(self, symbol, interval, *, before=None, after=None, limit=500, offline=False):
+    def load_edge(self, symbol, interval, *, before=None, after=None, limit=500, offline=False, retry=False):
         if interval not in INTERVAL_MS or not 1 <= limit <= 3000 or (before is None) == (after is None):
             raise ValueError("Exness延展参数无效")
         boundary = before if before is not None else after
@@ -132,4 +132,4 @@ class ExnessReplayData:
         if end < start:
             return {"candles": [], "source": "exness", "candleVenue": market_scope(self.load_credentials()),
                     "volumeAvailable": False, "warning": None, "priceType": "bid"}
-        return self.load_window(symbol, interval, start, end, offline=offline)
+        return self.load_window(symbol, interval, start, end, offline=offline, retry=retry)

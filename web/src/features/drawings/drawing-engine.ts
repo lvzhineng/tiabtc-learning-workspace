@@ -52,7 +52,7 @@ export function deserializeDrawing(
     const rawTimestamp = Number(point.timestamp);
     return {
       timestampMs:
-        rawTimestamp < 10_000_000_000
+        !persisted.options.tradeCanvas && rawTimestamp < 10_000_000_000
           ? rawTimestamp * 1000
           : rawTimestamp,
       price: Number(point.price),

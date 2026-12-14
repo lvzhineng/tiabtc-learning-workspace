@@ -8,8 +8,8 @@ import {
 } from '@/domain/timeframe';
 import { isCompleteMinuteSession, type Candlestick } from '@/domain/candle';
 import type { ReplayState } from '@/features/replay/replay-state';
-import { mergeCandleWindow } from '@/chart/candle-retention';
-import { getPrevCursorTimeMs } from '@/features/replay/free-replay-logic';
+import { lowerBoundCandle, mergeCandleWindow } from '@/chart/candle-retention';
+import { getNextCursorTimeMs, getPrevCursorTimeMs } from '@/features/replay/free-replay-logic';
 import { aggregateUsSession } from '@/features/replay/us-day-replay';
 import { getFullUsEquitySession } from '@/features/replay/us-equity-session';
 import {
@@ -34,6 +34,8 @@ type CandleWorkspaceData = {
   retryLoad: () => void;
   prefetchFuture: () => Promise<number>;
   previousReplayCursor: () => Promise<number | null>;
+  verifyReplayStep: (cursor: number, next: number) => Promise<number | null>;
+  checkingGap: boolean;
 };
 
 export function useCandleWorkspaceData(
@@ -54,6 +56,10 @@ export function useCandleWorkspaceData(
   const [offlineWarning, setOfflineWarning] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [reloadToken, setReloadToken] = useState(0);
+  const [checkingGap, setCheckingGap] = useState(false);
+  const [gapError, setGapError] = useState<{ cursor: number; message: string } | null>(null);
+  const gapRequest = useRef<AbortController | null>(null);
+  const confirmedBreaks = useRef(new Map<string, number>());
   const failedEdgeRef = useRef<'main' | 'earlier' | 'later' | null>(null);
 
   const mainRequestRef = useRef<AbortController | null>(null);
@@ -66,6 +72,7 @@ export function useCandleWorkspaceData(
   const contextRevisionRef = useRef(0);
   const replayStateRef = useRef(replayState);
   replayStateRef.current = replayState;
+  const replayCursor = replayState.status === 'idle' ? null : replayState.cursorTimeMs;
 
   const replayMode =
     replayState.status === 'idle' ? 'live' : replayState.context.mode;
@@ -91,6 +98,10 @@ export function useCandleWorkspaceData(
     laterRequestRef.current = null;
     futureRequestControllerRef.current = null;
     futurePrefetchRef.current = null;
+    gapRequest.current = null;
+    confirmedBreaks.current.clear();
+    setCheckingGap(false);
+    setGapError(null);
     resetCandleEdgeLoadGuard(edgeLoadGuardRef.current);
 
     const contextRevision = ++contextRevisionRef.current;
@@ -185,6 +196,7 @@ export function useCandleWorkspaceData(
 
     return () => {
       controller.abort();
+      gapRequest.current?.abort();
       earlierRequestRef.current?.abort();
       laterRequestRef.current?.abort();
       futureRequestControllerRef.current?.abort();
@@ -358,7 +370,7 @@ export function useCandleWorkspaceData(
       undefined,
       controller.signal
     )
-      .then((batch) => {
+      .then(async (batch) => {
         if (
           controller.signal.aborted ||
           contextKeyRef.current !== requestContextKey ||
@@ -367,29 +379,26 @@ export function useCandleWorkspaceData(
           return -1;
         }
         const firstLaterCandle = batch.candles[0];
-        const maxAllowedGapMs = TIMEFRAME_SECONDS_MAP[timeframe] * 8_000;
-        if (
-          market !== 'cfd' &&
-          firstLaterCandle &&
-          firstLaterCandle.timestampMs - latestTimestamp > maxAllowedGapMs
-        ) {
-          setError(
-            '后续 K 线与当前回放不连续，已暂停播放。请点击播放或下一根重试。'
+        const step = TIMEFRAME_SECONDS_MAP[timeframe] * 1000;
+        let incoming = batch.candles;
+        if (market !== 'cfd' && firstLaterCandle && firstLaterCandle.timestampMs > latestTimestamp + step) {
+          const repaired = await marketApi.fetchGapCandles(
+            symbol, timeframe, latestTimestamp, firstLaterCandle.timestampMs, controller.signal
           );
-          console.warn(
-            '拒绝合并与当前回放不连续的后续 K 线:',
-            latestTimestamp,
-            firstLaterCandle.timestampMs
-          );
-          return -2;
+          if (controller.signal.aborted || contextRevisionRef.current !== requestContextRevision) return -1;
+          if (repaired[0]?.timestampMs !== latestTimestamp + step) {
+            setError('后续 K 线缺口尚未补齐，请点击播放或下一根重试。');
+            return -2;
+          }
+          incoming = [...repaired, ...batch.candles];
         }
         setCandles((current) =>
-          mergeCandleWindow(current, batch.candles, 'after',
+          mergeCandleWindow(current, incoming, 'after',
             replayStateRef.current.status === 'idle' ? null : replayStateRef.current.cursorTimeMs)
         );
         if (batch.warning) setOfflineWarning(batch.warning);
         setError(null);
-        return batch.candles.length;
+        return incoming.length;
       })
       .catch((requestError) => {
         if (controller.signal.aborted) return -1;
@@ -414,13 +423,69 @@ export function useCandleWorkspaceData(
     return request;
   }, [candles, symbol, timeframe, market, fetchLaterCandles]);
 
+  const verifyReplayStep = useCallback(async (cursor: number, next: number, reverse = false, windowBars = candles) => {
+    if (gapRequest.current) return null;
+    const step = TIMEFRAME_SECONDS_MAP[timeframe] * 1000;
+    const index = lowerBoundCandle(windowBars, next - step);
+    const left = windowBars[index - 1]?.timestampMs;
+    const right = windowBars[index]?.timestampMs;
+    const key = `${left}:${right}`;
+    if ((confirmedBreaks.current.get(key) ?? 0) > Date.now()) return reverse ? cursor : next;
+    const controller = new AbortController();
+    gapRequest.current = controller;
+    setCheckingGap(true);
+    setGapError(null);
+    try {
+      if (left == null || right == null) throw new Error('缺少相邻 K 线，请重新加载');
+      const recovered = market === 'cfd'
+        ? await cfdApi.verifyCfdGap(symbol, timeframe, left, right, controller.signal)
+        : await marketApi.fetchGapCandles(symbol, timeframe, left, right, controller.signal);
+      if (controller.signal.aborted) return null;
+      setError(null);
+      if (!recovered.length && market === 'cfd') {
+        confirmedBreaks.current.set(key, Date.now() + 30_000);
+        if (confirmedBreaks.current.size > 64) confirmedBreaks.current.delete(confirmedBreaks.current.keys().next().value!);
+        return reverse ? cursor : next;
+      }
+      if (recovered.length) {
+        setCandles(current => mergeCandleWindow(current, recovered, reverse ? 'before' : 'after', reverse ? next : cursor));
+        if (reverse) {
+          const repaired = getPrevCursorTimeMs(recovered, next, cursor, timeframe);
+          if (repaired < next && next - repaired <= step) return repaired;
+        } else {
+          const repaired = getNextCursorTimeMs(recovered, cursor, timeframe);
+          if (repaired > cursor && repaired - cursor <= step) return repaired;
+        }
+      }
+      throw new Error('尚未确认相邻 K 线');
+    } catch (cause) {
+      if (!controller.signal.aborted) {
+        failedEdgeRef.current = 'main';
+        // An unrelated successful edge prefetch must not clear this warning.
+        setGapError({ cursor: reverse ? next : cursor,
+          message: `回放已暂停，行情缺口核验失败（${cause instanceof Error ? cause.message : '请重试'}）` });
+      }
+      return null;
+    } finally {
+      if (gapRequest.current === controller && !controller.signal.aborted) {
+        gapRequest.current = null;
+        setCheckingGap(false);
+      }
+    }
+  }, [candles, market, symbol, timeframe]);
+
   const previousReplayCursor = useCallback(async (): Promise<number | null> => {
     const replay = replayStateRef.current;
     if (loading || replay.status === 'idle' || !candles.length) return null;
-    if (replay.daySession) return getPrevCursorTimeMs(candles, replay.cursorTimeMs, replay.startTimeMs, timeframe);
-    const firstCompletion = candles[0].timestampMs + TIMEFRAME_SECONDS_MAP[timeframe] * 1000;
-    if (replay.cursorTimeMs > firstCompletion || replay.cursorTimeMs <= replay.startTimeMs) {
-      return getPrevCursorTimeMs(candles, replay.cursorTimeMs, replay.startTimeMs, timeframe);
+    const step = TIMEFRAME_SECONDS_MAP[timeframe] * 1000;
+    const previous = (bars: Candlestick[]) => {
+      const time = getPrevCursorTimeMs(bars, replay.cursorTimeMs, replay.startTimeMs, timeframe);
+      return replay.cursorTimeMs - time > step
+        ? verifyReplayStep(time, replay.cursorTimeMs, true, bars) : time;
+    };
+    const firstCompletion = candles[0].timestampMs + step;
+    if (replay.daySession || replay.cursorTimeMs > firstCompletion || replay.cursorTimeMs <= replay.startTimeMs) {
+      return previous(candles);
     }
     // Rewind at an evicted edge must reload history instead of jumping to start.
     if (earlierRequestRef.current) return null;
@@ -435,7 +500,7 @@ export function useCandleWorkspaceData(
       setCandles((current) => mergeCandleWindow(current, batch.candles, 'before', replayStateRef.current.status === 'idle' ? null : replayStateRef.current.cursorTimeMs));
       if (batch.warning) setOfflineWarning(batch.warning);
       setError(null);
-      return getPrevCursorTimeMs(merged, replay.cursorTimeMs, replay.startTimeMs, timeframe);
+      return previous(merged);
     } catch (cause) {
       if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : '加载回放历史失败');
       return null;
@@ -445,16 +510,20 @@ export function useCandleWorkspaceData(
         setIsLoadingEarlier(false);
       }
     }
-  }, [candles, fetchEarlierCandles, loading, symbol, timeframe]);
+  }, [candles, fetchEarlierCandles, loading, symbol, timeframe, verifyReplayStep]);
 
   return {
-    candles,
+    // Never pass the preceding interval's data to the new chart while its
+    // request effect is still waiting to run.
+    candles: contextKeyRef.current === contextKey ? candles : [],
     coverage,
-    loading,
+    loading: loading || contextKeyRef.current !== contextKey,
+    checkingGap,
+    verifyReplayStep,
     isLoadingEarlier,
     isLoadingLater,
     offlineWarning,
-    error,
+    error: gapError?.cursor === replayCursor ? gapError.message : error,
     loadEarlier,
     loadLater,
     retryLoad,

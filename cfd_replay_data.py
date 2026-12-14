@@ -7,7 +7,9 @@ from datetime import datetime
 
 from gate_cfd_provider import CFD_INTERVAL_MS, validate_cfd_scope, validate_cfd_position_scope
 
-CFD_CACHE_VERSION = 1
+# Version 1 certified the right endpoint even when Gate excluded that bar.
+# Keep old candles available offline and recheck only requested windows.
+CFD_CACHE_VERSION = 2
 LIVE_CACHE_SECONDS = 30
 
 
@@ -20,6 +22,7 @@ class CfdReplayData:
         self.locks = {}
         self.failures = {}
         self.live_ranges = {}
+        self.confirmed_breaks = {}
 
     def _lock(self, symbol, interval):
         with self.locks_guard:
@@ -127,6 +130,65 @@ class CfdReplayData:
         self.failures.pop(key, None)
         return result
 
+    def _check_gap(self, symbol, interval, left, right):
+        """Check two consecutive local opens against the public feed, under the symbol lock."""
+        key = (symbol, interval, left, right)
+        with self.locks_guard:
+            if self.confirmed_breaks.get(key, 0) > time.monotonic():
+                return []
+        step = CFD_INTERVAL_MS[interval]
+        # One backwards page spans even a long weekend. Empty responses and
+        # truncated pages are not evidence that both sides are adjacent.
+        limit = min(500, (right - left) // step + 3)
+        page = self._fetch(symbol, interval, end=right, limit=limit)
+        times = {row["timestamp"] for row in page}
+        if right not in times or left not in times:
+            raise RuntimeError("Gate 未返回缺口两端的 K 线，暂时无法确认休市")
+        recovered = [row for row in page if left < row["timestamp"] < right]
+        if recovered:
+            self._store(symbol, interval, left + 1, right - 1, recovered)
+        else:
+            with self.locks_guard:
+                self.confirmed_breaks[key] = time.monotonic() + 3600
+                if len(self.confirmed_breaks) > 2048:
+                    self.confirmed_breaks.pop(next(iter(self.confirmed_breaks)))
+        return recovered
+
+    def verify_gap(self, symbol, interval, left, right, *, offline=False):
+        validate_cfd_scope(symbol, interval)
+        step = CFD_INTERVAL_MS[interval]
+        if not (0 < left < right - step and right + step <= int(time.time() * 1000)):
+            raise ValueError("CFD 核验时间无效")
+        with self._lock(symbol, interval):
+            rows = self._rows(symbol, interval, left, right)
+            if not rows or rows[0]["timestamp"] != left or rows[-1]["timestamp"] != right:
+                raise RuntimeError("请重新加载缺口附近的行情")
+            if len(rows) > 2:
+                return rows[1:-1]
+            if offline:
+                raise RuntimeError("离线模式无法核验 CFD 行情缺口")
+            return self._check_gap(symbol, interval, left, right)
+
+    def _check_short_gaps(self, symbol, interval, rows):
+        # Bound extra work for sparse symbols. Longer breaks and any remaining
+        # gaps are checked on demand before replay crosses them.
+        step = CFD_INTERVAL_MS[interval]
+        if interval in {"D", "W"}:
+            return rows, None
+        recovered, checked = [], 0
+        for previous, current in zip(rows, rows[1:]):
+            left, right = previous["timestamp"], current["timestamp"]
+            if not step < right - left <= 4 * step:
+                continue
+            try:
+                recovered.extend(self._check_gap(symbol, interval, left, right))
+            except RuntimeError as error:
+                return sorted(rows + recovered, key=lambda row: row["timestamp"]), f"CFD 行情缺口待核验：{error}"
+            checked += 1
+            if checked >= 2:
+                break
+        return (sorted(rows + recovered, key=lambda row: row["timestamp"]) if recovered else rows), None
+
     def _ensure(self, symbol, interval, start, end):
         if start > end:
             return
@@ -206,6 +268,9 @@ class CfdReplayData:
                     candles = self._before(symbol, interval, target, count_before)
                     if before is None and target < latest_closed_start:
                         candles += self._after(symbol, interval, target + 1, latest_closed_start, limit - len(candles))
+                candles, warning = self._check_short_gaps(symbol, interval, candles)
+                if before is not None or (after is None and target == latest_closed_start):
+                    candles = candles[-limit:]
             except RuntimeError as error:
                 # Read-only fallback; never record failed requests as coverage.
                 warning = str(error)
@@ -240,9 +305,11 @@ class CfdReplayData:
             except RuntimeError as error:
                 warning = str(error)
             candles = self._rows(symbol, interval, start, end)
+            if not warning:
+                candles, warning = self._check_short_gaps(symbol, interval, candles)
         if not candles and warning and not offline:
             raise RuntimeError(warning)
-        return {"candles": candles, "source": "gate-cfd", "candleVenue": "gate-cfd",
+        return {"candles": candles[:3000], "source": "gate-cfd", "candleVenue": "gate-cfd",
                 "volumeAvailable": False, "warning": warning}
 
     def list_drawings(self, symbol, interval):

@@ -51,7 +51,7 @@ DATABASE_FILE = DEFAULT_DATABASE_FILE
 SEED_DATABASE_FILE = ROOT / "data" / "tiabtc-review-seed.sqlite"
 HOST = "127.0.0.1"
 PORT = 8765
-API_VERSION = 27
+API_VERSION = 32
 VALID_STATUSES = {"unlearned", "learning", "learned"}
 VALID_SYMBOLS = {"BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "DOGEUSDT", "XRPUSDT"}
 VALID_INTERVALS = {"1", "5", "15", "60", "240", "D", "W"}
@@ -59,7 +59,7 @@ VALID_DRAWING_TYPES = {
     "TrendLine", "HorizontalLine", "HorizontalRay", "VerticalLine", "FibRetracement", "Ray",
     "ExtendedLine", "Arrow", "Rectangle", "ParallelChannel", "ShortPosition", "LongPosition",
     "DatePriceRange", "Path", "TextAnnotation", "FixedRangeVolumeProfile", "ArrowMarkUp",
-    "ArrowMarkDown", "Brush", "RotatedRectangle",
+    "ArrowMarkDown", "Brush", "RotatedRectangle", "TradeCanvas",
 }
 DRAWING_POINT_COUNTS = {
     "TrendLine": 2, "HorizontalLine": 1, "HorizontalRay": 1, "VerticalLine": 1,
@@ -67,7 +67,7 @@ DRAWING_POINT_COUNTS = {
     "ExtendedLine": 2, "Arrow": 2, "Rectangle": 2, "ParallelChannel": 3,
     "ShortPosition": 3, "LongPosition": 3, "DatePriceRange": 2, "Path": (2, 500),
     "TextAnnotation": 1, "FixedRangeVolumeProfile": 2, "ArrowMarkUp": 1,
-    "ArrowMarkDown": 1, "Brush": (2, 1000), "RotatedRectangle": 3,
+    "ArrowMarkDown": 1, "Brush": (2, 1000), "RotatedRectangle": 3, "TradeCanvas": (1, 5000),
 }
 SYSTEM_DRAWING_PREFIX = "__system__:"
 GLOBAL_DRAWING_SCOPE = "__global__"
@@ -272,19 +272,35 @@ def set_offline_mode(value):
     return value
 
 
-def validate_market_scope(symbol, interval):
-    if not isinstance(symbol, str) or not re.match(r"^[A-Z0-9]{3,15}USDT$", symbol):
+def validate_market_scope(symbol, interval, *, allow_catalog=False):
+    if not isinstance(symbol, str) or not re.fullmatch(r"[A-Z0-9]{3,15}USDT", symbol):
         raise ValueError("合约标的格式无效，必须为 USDT 永续合约（如 SOLUSDT）")
-    if symbol not in VALID_SYMBOLS:
-        with DATABASE_LOCK, database() as connection:
-            custom_symbol = connection.execute(
-                "SELECT 1 FROM custom_symbols WHERE symbol = ?",
-                (symbol,),
-            ).fetchone()
-        if not custom_symbol:
-            raise ValueError("该合约尚未添加，请先通过自定义合约入口校验")
     if interval not in VALID_INTERVALS:
         raise ValueError("不支持该 K 线周期")
+    if symbol not in VALID_SYMBOLS:
+        with DATABASE_LOCK, database() as connection:
+            if connection.execute(
+                "SELECT 1 FROM custom_symbols WHERE symbol = ?",
+                (symbol,),
+            ).fetchone():
+                return
+            if allow_catalog and connection.execute(
+                "SELECT 1 FROM market_candles WHERE symbol = ? LIMIT 1", (symbol,),
+            ).fetchone():
+                return
+        if not allow_catalog:
+            raise ValueError("该合约尚未添加，请先通过自定义合约入口校验")
+        if get_offline_mode():
+            raise ValueError(f"离线模式下没有 {symbol} 的本机 Bybit 行情")
+        presence = MARKET_DATA_PROVIDER.usdt_perpetual_presence(symbol)
+        if presence == "absent":
+            raise ValueError(f"Bybit USDT 永续目录中没有 {symbol}")
+        if presence != "present":
+            raise ValueError("Bybit 永续合约目录暂不可用，请稍后重试")
+
+
+def validate_review_market_scope(symbol, interval):
+    validate_market_scope(symbol, interval, allow_catalog=True)
 
 
 def _missing_from_cached_ranges(rows, start_timestamp, end_timestamp):
@@ -926,7 +942,7 @@ def load_candle_range(
 
 
 def load_chart_candles(symbol, interval, anchor_timestamp):
-    validate_market_scope(symbol, interval)
+    validate_review_market_scope(symbol, interval)
     now_timestamp = int(time.time() * 1000)
     if anchor_timestamp < 1_500_000_000_000 or anchor_timestamp > now_timestamp + 31 * 86_400_000:
         raise ValueError("视频时间无效")
@@ -1031,7 +1047,7 @@ def load_bitlang_trade_candles(symbol, interval, entry_timestamp, exit_timestamp
 
 
 def load_earlier_candles(symbol, interval, before_timestamp, limit):
-    validate_market_scope(symbol, interval)
+    validate_review_market_scope(symbol, interval)
     if before_timestamp < 1_000_000_000_000 or before_timestamp > int(time.time() * 1000) + 31 * 86_400_000:
         raise ValueError("K 线时间无效")
     if limit < 100 or limit > 1000:
@@ -1048,7 +1064,7 @@ def load_earlier_candles(symbol, interval, before_timestamp, limit):
 
 
 def load_replay_candles(symbol, interval, cursor_timestamp, limit):
-    validate_market_scope(symbol, interval)
+    validate_review_market_scope(symbol, interval)
     now_timestamp = int(time.time() * 1000)
     if cursor_timestamp < 1_230_768_000_000 or cursor_timestamp > now_timestamp:
         raise ValueError("复盘时间无效")
@@ -1058,15 +1074,18 @@ def load_replay_candles(symbol, interval, cursor_timestamp, limit):
     latest_closed_timestamp = latest_closed_candle_timestamp(interval, now_timestamp)
     start_timestamp = cursor_timestamp - interval_milliseconds * 500
     end_timestamp = min(latest_closed_timestamp, cursor_timestamp + interval_milliseconds * limit)
-    # The initial replay window includes padding far from the cursor. A failed
-    # repair there must not discard usable cached bars around the replay time.
-    # Later requests stay strict; the client also stops at gaps in this window.
-    candles, source, warning = load_candle_range(
-        symbol,
-        interval,
-        start_timestamp,
-        end_timestamp,
-    )
+    # Check the initial window as strictly as a later page. If the source
+    # fails in its padding, keep usable local bars with a visible warning.
+    # The client must recheck any gap before advancing past it.
+    try:
+        candles, source, warning = load_candle_range(
+            symbol, interval, start_timestamp, end_timestamp, require_complete=True,
+        )
+    except RuntimeError as error:
+        candles = list_candles(symbol, interval, start_timestamp, end_timestamp)
+        if not candles:
+            raise
+        source, warning = "sqlite", str(error)
     candles = [
         candle for candle in candles
         if int(candle["timestamp"]) + interval_milliseconds <= now_timestamp
@@ -1084,7 +1103,7 @@ def load_replay_candles(symbol, interval, cursor_timestamp, limit):
 
 
 def load_later_candles(symbol, interval, after_timestamp, limit, cutoff_timestamp=None):
-    validate_market_scope(symbol, interval)
+    validate_review_market_scope(symbol, interval)
     now_timestamp = int(time.time() * 1000)
     if after_timestamp < 1_230_768_000_000 or after_timestamp > now_timestamp:
         raise ValueError("K 线时间无效")
@@ -1141,6 +1160,17 @@ def _validate_drawing_content(payload):
     )
     if not valid_point_count:
         raise ValueError("画图控制点数量无效")
+    options = payload.get("options")
+    if not isinstance(options, dict):
+        raise ValueError("画图选项无效")
+    anchored = indicator_pane = False
+    if tool_type == "TradeCanvas":
+        native = options.get("tradeCanvas")
+        if (not isinstance(native, dict) or not isinstance(native.get("type"), str)
+                or not 0 < len(native["type"]) <= 100 or not isinstance(native.get("style"), dict)):
+            raise ValueError("TradeCanvas 画图选项无效")
+        anchored = native["type"] in ("anchoredText", "anchoredNote")
+        indicator_pane = isinstance(native.get("paneId"), str) and bool(native["paneId"])
     normalized_points = []
     for point in points:
         if not isinstance(point, dict):
@@ -1150,12 +1180,14 @@ def _validate_drawing_content(payload):
             price = float(point.get("price"))
         except (TypeError, ValueError):
             raise ValueError("画图控制点无效") from None
-        if not math.isfinite(timestamp) or not math.isfinite(price) or timestamp <= 0 or price <= 0:
+        if not math.isfinite(timestamp) or not math.isfinite(price):
+            raise ValueError("画图控制点无效")
+        if anchored:
+            if not (0 <= timestamp <= 1 and 0 <= price <= 1):
+                raise ValueError("画图相对坐标无效")
+        elif timestamp <= 0 or (price <= 0 and not indicator_pane):
             raise ValueError("画图控制点无效")
         normalized_points.append({"timestamp": timestamp, "price": price})
-    options = payload.get("options")
-    if not isinstance(options, dict):
-        raise ValueError("画图选项无效")
     drawing = {"id": drawing_id, "toolType": tool_type, "points": normalized_points, "options": options}
     try:
         encoded = json.dumps(drawing, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
@@ -1172,7 +1204,7 @@ def validate_drawing(payload):
     video_id = str(payload.get("videoId", "")).strip()
     symbol = str(payload.get("symbol", ""))
     interval = str(payload.get("interval", ""))
-    validate_market_scope(symbol, interval)
+    validate_review_market_scope(symbol, interval)
     if not video_id or "/" in video_id or len(video_id) > 100:
         raise ValueError("视频 ID 无效")
     drawing, encoded = _validate_drawing_content(payload)
@@ -1183,7 +1215,7 @@ REVIEW_SESSIONS = ReviewSessionStore(
     database,
     DATABASE_LOCK,
     _validate_drawing_content,
-    validate_market_scope,
+    validate_review_market_scope,
     validate_cfd_scope,
     CFD_SYMBOLS.keys(),
 )
@@ -1229,7 +1261,7 @@ def replace_drawings(payload):
     symbol = str(payload.get("symbol", ""))
     interval = str(payload.get("interval", ""))
     drawings = payload.get("drawings")
-    validate_market_scope(symbol, interval)
+    validate_review_market_scope(symbol, interval)
     if not video_id or "/" in video_id or len(video_id) > 100:
         raise ValueError("视频 ID 无效")
     if not isinstance(drawings, list) or len(drawings) > 500:
@@ -1282,7 +1314,7 @@ def replace_drawings(payload):
 
 
 def list_drawings(video_id, symbol, interval):
-    validate_market_scope(symbol, interval)
+    validate_review_market_scope(symbol, interval)
     if not video_id or "/" in video_id or len(video_id) > 100:
         raise ValueError("视频 ID 无效")
     with DATABASE_LOCK, database() as connection:
@@ -1513,7 +1545,7 @@ def delete_drawings(query):
     video_id = query.get("videoId", [""])[0]
     symbol = query.get("symbol", [""])[0]
     interval = query.get("interval", [""])[0]
-    validate_market_scope(symbol, interval)
+    validate_review_market_scope(symbol, interval)
     if not video_id or "/" in video_id or len(video_id) > 100:
         raise ValueError("缺少视频 ID")
     with DATABASE_LOCK, database() as connection:
@@ -3213,7 +3245,7 @@ def _exness_reference_batch(batch, symbol):
 
 
 def load_position_review_candles(
-    symbol, interval, entry_timestamp, exit_timestamp, preferred_venue=None
+    symbol, interval, entry_timestamp, exit_timestamp, preferred_venue=None, *, retry=False
 ):
     preferred_venue = str(preferred_venue or "").strip().lower()
     if preferred_venue == "exness":
@@ -3228,7 +3260,8 @@ def load_position_review_candles(
         reference_symbol = _exness_reference_symbol(actual_symbol)
         batch = (_exness_reference_batch(CFD_REPLAY.load_position_window(reference_symbol, interval, start, end,
                     offline=get_offline_mode()), actual_symbol) if reference_symbol else
-                 EXNESS_REPLAY.load_window(actual_symbol, interval, start, end, offline=get_offline_mode()))
+                 EXNESS_REPLAY.load_window(actual_symbol, interval, start, end,
+                                           offline=get_offline_mode(), retry=retry))
         return {**batch,
                 "truncated": truncated, "entry": entry_timestamp, "exit": exit_timestamp}
     is_cfd = preferred_venue == "gate-cfd"
@@ -3449,6 +3482,7 @@ class StudyHandler(BaseHTTPRequestHandler):
                         "affiliateInvites",
                         "genericVideoImport",
                         "reviewSessions",
+                        "tradeCanvasDrawings",
                     ],
                 },
             )
@@ -3482,6 +3516,18 @@ class StudyHandler(BaseHTTPRequestHandler):
             return self.send_json(HTTPStatus.OK, CFD_CATALOG.get(
                 refresh=query.get("refresh", [""])[0] == "1", offline=get_offline_mode(),
             ))
+        if parsed.path == "/api/cfd/verify-gap":
+            try:
+                recovered = CFD_REPLAY.verify_gap(
+                    query.get("symbol", [""])[0], query.get("interval", [""])[0],
+                    int(query.get("left", ["0"])[0]), int(query.get("right", ["0"])[0]),
+                    offline=get_offline_mode(),
+                )
+                return self.send_json(HTTPStatus.OK, {"candles": recovered, "confirmedBreak": not recovered})
+            except ValueError as error:
+                return self.send_json(HTTPStatus.BAD_REQUEST, {"error": str(error)})
+            except RuntimeError as error:
+                return self.send_json(HTTPStatus.BAD_GATEWAY, {"error": str(error)})
         if parsed.path == "/api/cfd/candles":
             try:
                 def optional_time(name):
@@ -3583,6 +3629,7 @@ class StudyHandler(BaseHTTPRequestHandler):
                 entry = int(query.get("entry", ["0"])[0])
                 exit_timestamp = int(query.get("exit", ["0"])[0])
                 preferred_venue = query.get("venue", [""])[0]
+                retry = query.get("retry", ["0"])[0] == "1"
                 if preferred_venue == "exness" and ("before" in query or "after" in query):
                     actual_symbol = _exness_native_symbol(symbol)
                     reference_symbol = _exness_reference_symbol(actual_symbol)
@@ -3591,7 +3638,7 @@ class StudyHandler(BaseHTTPRequestHandler):
                                 limit=int(query.get("limit", ["500"])[0]), offline=get_offline_mode())
                     batch = (_exness_reference_batch(CFD_REPLAY.load(reference_symbol, interval, **edge,
                                 position_symbol=True), actual_symbol) if reference_symbol else
-                             EXNESS_REPLAY.load_edge(actual_symbol, interval, **edge))
+                             EXNESS_REPLAY.load_edge(actual_symbol, interval, retry=retry, **edge))
                     return self.send_json(HTTPStatus.OK, batch)
                 if preferred_venue == "gate-cfd" and ("before" in query or "after" in query):
                     validate_cfd_position_scope(symbol, interval)
@@ -3616,6 +3663,7 @@ class StudyHandler(BaseHTTPRequestHandler):
                         entry,
                         exit_timestamp,
                         preferred_venue,
+                        retry=retry,
                     ),
                 )
             except ValueError as error:

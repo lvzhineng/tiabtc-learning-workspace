@@ -1,22 +1,6 @@
-import type { IChartApi, Time, UTCTimestamp } from 'lightweight-charts';
+import type { ChartView } from '@/chart/chart-view';
 import type { ReviewTimeframe } from '@/domain/timeframe';
 import { TIMEFRAME_SECONDS_MAP } from '@/domain/timeframe';
-
-export function timestampMsToUtcTimestamp(timestampMs: number): UTCTimestamp {
-  return Math.floor(timestampMs / 1000) as UTCTimestamp;
-}
-
-export function utcTimestampToTimestampMs(time: Time): number {
-  if (typeof time === 'number') {
-    return time * 1000;
-  }
-  if (typeof time === 'string') {
-    return Date.parse(`${time}T00:00:00+08:00`);
-  }
-  const monthStr = String(time.month).padStart(2, '0');
-  const dayStr = String(time.day).padStart(2, '0');
-  return Date.parse(`${time.year}-${monthStr}-${dayStr}T00:00:00+08:00`);
-}
 
 export function parseVideoPublishedTimeMs(dateStr: string, timeStr?: string): number {
   const cleanDate = dateStr.trim();
@@ -65,29 +49,24 @@ export function timeframeMs(timeframe: ReviewTimeframe): number {
   return (TIMEFRAME_SECONDS_MAP[timeframe] || 300) * 1000;
 }
 
-/**
- * Lightweight Charts only resolves a time for coordinates backed by a data
- * point.  The chart deliberately keeps room to the right of the last candle,
- * so derive the matching bar time from the logical scale when that area is
- * clicked or used as a drawing anchor.
- */
+/** Resolve empty space past the last bar at the selected interval. */
 export function coordinateToChartTimestampMs(
-  chart: IChartApi,
+  chart: ChartView,
   coordinate: number,
   lastCandleTimestampMs: number | undefined,
   timeframe: ReviewTimeframe
 ): number | null {
-  const chartTime = chart.timeScale().coordinateToTime(coordinate);
-  if (chartTime !== null) return utcTimestampToTimestampMs(chartTime);
+  const chartTime = chart.coordinateToTime(coordinate);
+  if (chartTime !== null) return chartTime;
   if (lastCandleTimestampMs === undefined) return null;
 
-  const logical = chart.timeScale().coordinateToLogical(coordinate);
-  const lastCoordinate = chart.timeScale().timeToCoordinate(
-    timestampMsToUtcTimestamp(lastCandleTimestampMs)
+  const logical = chart.coordinateToLogical(coordinate);
+  const lastCoordinate = chart.timeToCoordinate(
+    lastCandleTimestampMs
   );
   if (logical === null || lastCoordinate === null) return null;
 
-  const lastLogical = chart.timeScale().coordinateToLogical(lastCoordinate);
+  const lastLogical = chart.coordinateToLogical(lastCoordinate);
   if (lastLogical === null) return null;
 
   return (
@@ -96,18 +75,15 @@ export function coordinateToChartTimestampMs(
   );
 }
 
+const shanghaiClock = new Intl.DateTimeFormat('zh-CN', {
+  timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit',
+  hour: '2-digit', minute: '2-digit', hourCycle: 'h23', weekday: 'short',
+});
+
 function shanghaiParts(
   date: Date
 ): Record<'year' | 'month' | 'day' | 'hour' | 'minute' | 'weekday', string> {
-  const parts = new Intl.DateTimeFormat('zh-CN', {
-    timeZone: 'Asia/Shanghai',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    hourCycle: 'h23',
-  }).formatToParts(date);
+  const parts = shanghaiClock.formatToParts(date);
 
   const get = (type: string) => parts.find((p) => p.type === type)?.value ?? '00';
   const year = get('year');
@@ -116,9 +92,7 @@ function shanghaiParts(
   const hour = get('hour');
   const minute = get('minute');
 
-  const weekdays = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
-  const shanghaiDay = new Date(`${year}-${month}-${day}T12:00:00+08:00`).getDay();
-  const weekday = weekdays[shanghaiDay] || '周一';
+  const weekday = get('weekday');
 
   return {
     year,

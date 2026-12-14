@@ -99,6 +99,24 @@ class DrawingStorageTests(TemporaryWorkspaceDatabase):
 
 
 class ChartCacheTests(TemporaryWorkspaceDatabase):
+    def test_bybit_review_accepts_listed_perpetual_without_adding_a_custom_symbol(self):
+        cursor = 1_700_000_000_000
+        with (
+            mock.patch.object(study_server, "get_offline_mode", return_value=False),
+            mock.patch.object(study_server.MARKET_DATA_PROVIDER, "usdt_perpetual_presence", return_value="present") as presence,
+            mock.patch.object(study_server, "load_candle_range", return_value=([], "sqlite", None)) as load,
+        ):
+            study_server.load_replay_candles("LTCUSDT", "5", cursor, 500)
+            presence.assert_called_once_with("LTCUSDT")
+            self.assertEqual(load.call_args.args[:2], ("LTCUSDT", "5"))
+            self.assertNotIn("LTCUSDT", [item["symbol"] for item in study_server.get_all_symbols()])
+            with self.assertRaisesRegex(ValueError, "尚未添加"):
+                study_server.get_paper_trades("LTCUSDT")
+            presence.return_value = "absent"
+            with self.assertRaisesRegex(ValueError, "目录中没有 UNKNOWNUSDT"):
+                study_server.load_replay_candles("UNKNOWNUSDT", "5", cursor, 500)
+            load.assert_called_once()
+
     def test_retired_flow_tables_are_preserved_but_not_created(self):
         legacy_tables = (
             "market_oi_1h", "market_oi_1h_cache_ranges", "market_oi_15m",
@@ -634,6 +652,16 @@ class ChartCacheTests(TemporaryWorkspaceDatabase):
 
         with (
             mock.patch.object(study_server.time, "time", return_value=now / 1000),
+            mock.patch.object(study_server, "load_candle_range", side_effect=RuntimeError("缺口待补齐")),
+            mock.patch.object(study_server, "list_candles", return_value=candles),
+        ):
+            fallback = study_server.load_replay_candles("BTCUSDT", "60", latest_closed, 500)
+        self.assertEqual(fallback["source"], "sqlite")
+        self.assertIn("缺口待补齐", fallback["warning"])
+        self.assertEqual(fallback["candles"], [candles[0]])
+
+        with (
+            mock.patch.object(study_server.time, "time", return_value=now / 1000),
             mock.patch.object(
                 study_server,
                 "load_candle_range",
@@ -742,6 +770,28 @@ class WorkspaceValidationTests(TemporaryWorkspaceDatabase):
 
 
 class PositionReviewStorageTests(TemporaryWorkspaceDatabase):
+    def test_exness_manual_retry_bypasses_recent_failure_and_fills_only_missing_candles(self):
+        from exness_market_provider import DEFAULT_GATEWAY
+        from exness_replay_data import ExnessReplayData
+
+        timestamp = 1_700_000_040_000
+        candle = {"timestamp": timestamp, "open": 100, "high": 101, "low": 99, "close": 100}
+        provider = mock.Mock()
+        provider.fetch.side_effect = [RuntimeError("连接中断"), [candle]]
+        credentials = {"gatewayHost": DEFAULT_GATEWAY, "accountId": "1"}
+        replay = ExnessReplayData(study_server.database, study_server.DATABASE_LOCK, provider, lambda: credentials)
+
+        with self.assertRaisesRegex(RuntimeError, "连接中断"):
+            replay.load_edge("BTCUSD", "1", before=timestamp + 60_000, limit=1)
+        with self.assertRaisesRegex(RuntimeError, "连接中断"):
+            replay.load_edge("BTCUSD", "1", before=timestamp + 60_000, limit=1)
+        self.assertEqual(provider.fetch.call_count, 1)
+        batch = replay.load_edge("BTCUSD", "1", before=timestamp + 60_000, limit=1, retry=True)
+        self.assertEqual(batch["candles"], [candle])
+        self.assertIsNone(batch["warning"])
+        self.assertEqual(provider.fetch.call_count, 2)
+        provider.fetch.assert_called_with(credentials, "BTCUSD", "1", timestamp, timestamp + 60_000)
+
     def test_cfd_sync_preserves_same_time_positions_and_cross_period_drawings(self):
         from gate_cfd_position_provider import parse_cfd_position
         opened = parse_cfd_position({
@@ -846,6 +896,57 @@ class PositionReviewStorageTests(TemporaryWorkspaceDatabase):
             perpetual.assert_not_called()
         with self.assertRaisesRegex(ValueError, "请先同步"):
             study_server.load_position_review_candles("XAGUSD", "1", start, start + 60000, "gate-cfd")
+
+    def test_cfd_exclusive_gate_end_rechecks_v1_and_keeps_page_boundaries(self):
+        from cfd_replay_data import CfdReplayData
+        from gate_cfd_provider import GateCfdMarketDataProvider
+        provider = GateCfdMarketDataProvider()
+        replay = CfdReplayData(study_server.database, study_server.DATABASE_LOCK, provider)
+        start, step = 1_700_000_100_000, 300_000
+        end = start + 501 * step
+        bars = [{"timestamp": start + i * step, "open": 100, "high": 110, "low": 90, "close": 105}
+                for i in range(502) if not 60 <= i < 72]
+
+        def gate_page(symbol, params):
+            left = params.get("begin_time", 0) * 1000
+            right = params["end_time"] * 1000
+            return [bar for bar in bars if left <= bar["timestamp"] < right][-params.get("limit", 500):]
+
+        with study_server.database() as connection:
+            connection.execute("INSERT INTO cfd_cache_ranges VALUES ('NAS100', '5', ?, ?, 1, 1)", (start, end))
+        with mock.patch.object(provider, "_request", side_effect=gate_page) as request:
+            self.assertEqual(replay.load_position_window("NAS100", "5", start, end)["candles"], bars)
+            self.assertEqual(request.call_count, 2)
+            replay.load_position_window("NAS100", "5", start, end)
+            self.assertEqual(request.call_count, 2)
+            self.assertEqual(provider.fetch("NAS100", "5", end=end, limit=1), bars[-1:])
+            self.assertEqual(provider.fetch("NAS100", "5", end=end - 1, limit=1), bars[-2:-1])
+
+    def test_cfd_gap_repair_and_confirmed_break_require_real_endpoints(self):
+        from cfd_replay_data import CfdReplayData
+        provider = mock.Mock()
+        replay = CfdReplayData(study_server.database, study_server.DATABASE_LOCK, provider)
+        start, step = 1_700_000_100_000, 300_000
+        bars = [{"timestamp": start + i * step, "open": 100, "high": 110, "low": 90, "close": 105}
+                for i in (0, 1, 2, 15)]
+        end = bars[-1]["timestamp"]
+        replay._store("NAS100", "5", start, end, [bars[0], *bars[2:]])
+        provider.fetch.return_value = bars[:3]
+        self.assertEqual(replay.load_position_window("NAS100", "5", start, end)["candles"], bars)
+        self.assertEqual(replay.verify_gap("NAS100", "5", start, start + 2 * step), [bars[1]])
+        self.assertEqual(provider.fetch.call_count, 1)
+        gap = ("NAS100", "5", start + 2 * step, end)
+        for partial in ([], bars[-1:]):
+            provider.fetch.return_value = partial
+            with self.assertRaisesRegex(RuntimeError, "无法确认"):
+                replay.verify_gap(*gap)
+        provider.fetch.return_value = bars[2:]
+        self.assertEqual(replay.verify_gap(*gap), [])
+        self.assertEqual(replay.verify_gap(*gap), [])
+        self.assertEqual(provider.fetch.call_count, 4)
+        with self.assertRaisesRegex(RuntimeError, "离线"):
+            replay.verify_gap(*gap, offline=True)
+        self.assertEqual(replay._rows("NAS100", "5", start, end), bars)
 
     def test_cfd_live_candles_expire_and_are_rechecked_after_close_and_restart(self):
         from cfd_replay_data import CfdReplayData
@@ -1832,6 +1933,40 @@ class BitlangReviewStorageTests(TemporaryWorkspaceDatabase):
 
 
 class VenueIsolationTests(unittest.TestCase):
+    def test_exness_rebuilds_signed_get_once_on_timeout_and_stops_on_rate_limit(self):
+        import requests
+        from exness_market_provider import DEFAULT_GATEWAY, ExnessMarketDataProvider
+
+        credentials = {"apiKey": "fixture-key", "secret": "01" * 32}
+        path = "/v1/market-data/accounts/1/candles"
+        response = mock.MagicMock(status_code=200)
+        response.__enter__.return_value = response
+        response.iter_content.return_value = [b'{"candles":[]}']
+        provider = ExnessMarketDataProvider()
+
+        with mock.patch.object(provider.opener.session, "get", side_effect=[requests.Timeout(), response]) as get, \
+                mock.patch("exness_market_provider.time.sleep"), \
+                mock.patch("exness_market_provider.time.time", side_effect=[1_700_000_000, 1_700_000_001]):
+            self.assertEqual(provider._signed_get(DEFAULT_GATEWAY, path, credentials), {"candles": []})
+        self.assertEqual(get.call_count, 2)
+        first, second = (call.kwargs["headers"] for call in get.call_args_list)
+        self.assertNotEqual(first["EXN-TIMESTAMP"], second["EXN-TIMESTAMP"])
+        self.assertNotEqual(first["EXN-SIGN"], second["EXN-SIGN"])
+
+        with mock.patch.object(provider.opener.session, "get", side_effect=requests.Timeout("fixture-key")) as get, \
+                mock.patch("exness_market_provider.time.sleep"):
+            with self.assertRaisesRegex(RuntimeError, "^Exness行情请求超时，请稍后重试$"):
+                provider._signed_get(DEFAULT_GATEWAY, path, credentials)
+        self.assertEqual(get.call_count, 2)
+
+        response.status_code = 429
+        response.headers = {"Retry-After": "5"}
+        with mock.patch.object(provider.opener.session, "get", return_value=response) as get, \
+                mock.patch("exness_market_provider.time.sleep"):
+            with self.assertRaisesRegex(RuntimeError, "Exness请求频率受限"):
+                provider._signed_get(DEFAULT_GATEWAY, path, credentials)
+        self.assertEqual(get.call_count, 1)
+
     def test_gate_cfd_signed_get_and_history_pagination(self):
         import hashlib
         import hmac

@@ -1,7 +1,8 @@
 ﻿param(
     [ValidateSet("review", "learning", "cfd", "bitlang", "positions", "dashboard")]
     [string]$Page = "learning",
-    [switch]$NoBrowser
+    [switch]$NoBrowser,
+    [switch]$RestartBackend
 )
 
 $ErrorActionPreference = "Stop"
@@ -9,16 +10,16 @@ $workspaceRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
 $webRoot = Join-Path $workspaceRoot "web"
 $runtimeRoot = Join-Path $workspaceRoot ".run"
 $backendUrl = "http://127.0.0.1:8765/api/health"
+$serverPath = Join-Path $workspaceRoot "study_server.py"
 
 function Get-ExpectedBackendVersionNeedle {
-    $serverPath = Join-Path $workspaceRoot "study_server.py"
     $match = Select-String -LiteralPath $serverPath -Pattern '^\s*API_VERSION\s*=\s*(\d+)\s*$' |
         Select-Object -First 1
     if (-not $match) {
         throw "无法从 study_server.py 读取 API_VERSION"
     }
     $version = $match.Matches[0].Groups[1].Value
-    return '"version": ' + $version
+    return '"version": ' + $version + ','
 }
 
 $expectedBackendVersion = Get-ExpectedBackendVersionNeedle
@@ -82,7 +83,21 @@ function Stop-OwnedProcess {
     & taskkill.exe /PID $Process.Id /T /F *> $null
 }
 
-function Stop-StaleWorkspaceBackend {
+function Test-LegacyBackendDirectory {
+    param([int]$ProcessId)
+    # Older launchers passed a relative script name. Verify that process's
+    # working directory even if its original PowerShell window is gone.
+    $helper = Join-Path $runtimeRoot "launcher"
+    if (-not (Test-Path -LiteralPath (Join-Path $helper "psutil/__init__.py"))) {
+        Write-Host "正在安装旧版进程目录检查工具..." -ForegroundColor Yellow
+        & $pythonCommand.Source -m pip install --only-binary=:all: --no-deps --target $helper "psutil>=5.9,<8" | Out-Host
+        if ($LASTEXITCODE -ne 0) { return $false }
+    }
+    & $pythonCommand.Source -I -c "import os,sys; sys.path.insert(0,sys.argv[1]); import psutil; p=psutil.Process(int(sys.argv[2])); sys.exit(0 if os.path.samefile(p.cwd(),sys.argv[3]) else 1)" $helper $ProcessId $workspaceRoot
+    return $LASTEXITCODE -eq 0
+}
+
+function Request-WorkspaceBackendRestart {
     $listener = Get-NetTCPConnection `
         -LocalAddress "127.0.0.1" `
         -LocalPort 8765 `
@@ -90,36 +105,63 @@ function Stop-StaleWorkspaceBackend {
         -ErrorAction SilentlyContinue |
         Select-Object -First 1
     if (-not $listener) {
-        return
+        return $false
     }
 
     $processInfo = Get-CimInstance `
         -ClassName Win32_Process `
         -Filter "ProcessId = $($listener.OwningProcess)" `
         -ErrorAction SilentlyContinue
-    $normalizedCommandLine = [string]$processInfo.CommandLine
-    $normalizedCommandLine = $normalizedCommandLine.Replace("\", "/").ToLowerInvariant()
-    $normalizedWorkspace = $workspaceRoot.Replace("\", "/").ToLowerInvariant()
-    $isWorkspaceBackend = $normalizedCommandLine.Contains(
-        "$normalizedWorkspace/study_server.py"
-    ) -or (
-        $processInfo.Name -like "python*" -and
-        $normalizedCommandLine.Contains("study_server.py")
-    )
-    if ($isWorkspaceBackend) {
-        Write-Host "检测到当前项目的旧版数据服务，正在重新加载..." -ForegroundColor Yellow
-        Stop-Process -Id $listener.OwningProcess -Force
-        $deadline = [DateTime]::UtcNow.AddSeconds(5)
-        while (
-            [DateTime]::UtcNow -lt $deadline -and
-            (Get-NetTCPConnection -LocalPort 8765 -State Listen -ErrorAction SilentlyContinue)
-        ) {
-            Start-Sleep -Milliseconds 100
-        }
-        return
+    $command = [string]$processInfo.CommandLine
+    $scriptPattern = '^\s*(?:"[^"]+"|\S+)\s+"?' + [regex]::Escape($serverPath) + '"?\s*$'
+    $legacyPattern = '^\s*(?:"[^"]+"|\S+)\s+"?(?:\.\\)?study_server\.py"?\s*$'
+    if ($processInfo.Name -ne 'python.exe' -or
+        ($command -notmatch $scriptPattern -and
+         ($command -notmatch $legacyPattern -or -not (Test-LegacyBackendDirectory $listener.OwningProcess)))) {
+        throw "无法确认 8765 端口属于当前项目，未停止 PID $($listener.OwningProcess)。请关闭旧版启动窗口后再试。"
     }
+    $old = Get-Process -Id $listener.OwningProcess -ErrorAction SilentlyContinue
+    if (-not $old) { return $false }
+    if ([Math]::Abs(($old.StartTime - $processInfo.CreationDate).TotalSeconds) -gt 0.01) {
+        throw "数据服务进程已变更，请重新运行启动脚本。"
+    }
+    if (Get-NetTCPConnection -LocalPort 8765 -State Established -OwningProcess $old.Id -ErrorAction SilentlyContinue) {
+        throw "数据服务正在处理请求，请等待保存或同步结束后重试。"
+    }
+    Write-Host "正在重启本项目的数据服务 (PID $($old.Id))..." -ForegroundColor Yellow
+    # Let the original launcher replace its own backend and keep Vite running.
+    $signal = $null
+    if ([System.Threading.EventWaitHandle]::TryOpenExisting("Local\TiaBTC-Restart-$($old.Id)", [ref]$signal)) {
+        try { [void]$signal.Set() } finally { $signal.Dispose() }
+        if (-not $old.WaitForExit(10000)) { throw "旧数据服务未能按时退出。" }
+        Wait-Endpoint -Uri $backendUrl -ExpectedText $expectedBackendVersion
+        return $true
+    }
+    # No supervising launcher remains.
+    Stop-Process -InputObject $old
+    if (-not $old.WaitForExit(5000)) { throw "旧数据服务未能按时退出。" }
+    return $false
+}
 
-    throw "端口 8765 被其他程序占用，请先关闭 PID $($listener.OwningProcess)。"
+function Start-WorkspaceBackend {
+    Write-Host "正在启动数据服务..." -ForegroundColor Cyan
+    $process = Start-Process `
+        -FilePath $pythonCommand.Source `
+        -ArgumentList ('"' + $serverPath + '"') `
+        -WorkingDirectory $workspaceRoot `
+        -WindowStyle Hidden `
+        -RedirectStandardOutput (Join-Path $runtimeRoot "backend.out.log") `
+        -RedirectStandardError (Join-Path $runtimeRoot "backend.err.log") `
+        -PassThru
+    try {
+        Wait-Endpoint -Uri $backendUrl -ExpectedText (Get-ExpectedBackendVersionNeedle)
+        if ($process.HasExited) { throw "数据服务意外退出，请查看 .run/backend.err.log" }
+        Write-Host "数据服务已就绪 (PID $($process.Id))。" -ForegroundColor Green
+        return $process
+    } catch {
+        Stop-OwnedProcess -Process $process
+        throw
+    }
 }
 
 $pythonCommand = Get-Command python.exe -ErrorAction SilentlyContinue
@@ -146,7 +188,8 @@ if ($LASTEXITCODE -ne 0) {
     }
 }
 
-if (-not (Test-Path (Join-Path $webRoot "node_modules"))) {
+if (-not (Test-Path (Join-Path $webRoot "node_modules/@tradecanvas/chart/package.json")) -or
+    -not (Test-Path (Join-Path $webRoot "node_modules/@tradecanvas/core/package.json"))) {
     Write-Host "首次运行，正在安装前端依赖..." -ForegroundColor Yellow
     Push-Location $webRoot
     try {
@@ -161,22 +204,16 @@ if (-not (Test-Path (Join-Path $webRoot "node_modules"))) {
 
 $backendProcess = $null
 $frontendProcess = $null
+$restartSignal = $null
 
 try {
-    if (Test-Endpoint -Uri $backendUrl -ExpectedText $expectedBackendVersion) {
+    if (-not $RestartBackend -and (Test-Endpoint -Uri $backendUrl -ExpectedText $expectedBackendVersion)) {
         Write-Host "后端已经运行，直接复用 8765 端口。" -ForegroundColor DarkGray
+    } elseif (Request-WorkspaceBackendRestart) {
+        Write-Host "原启动窗口已完成后端重启。" -ForegroundColor Green
     } else {
-        Stop-StaleWorkspaceBackend
-        Write-Host "正在启动数据服务..." -ForegroundColor Cyan
-        $backendProcess = Start-Process `
-            -FilePath $pythonCommand.Source `
-            -ArgumentList @("study_server.py") `
-            -WorkingDirectory $workspaceRoot `
-            -WindowStyle Hidden `
-            -RedirectStandardOutput (Join-Path $runtimeRoot "backend.out.log") `
-            -RedirectStandardError (Join-Path $runtimeRoot "backend.err.log") `
-            -PassThru
-        Wait-Endpoint -Uri $backendUrl -ExpectedText $expectedBackendVersion
+        $backendProcess = Start-WorkspaceBackend
+        $restartSignal = [System.Threading.EventWaitHandle]::new($false, 'AutoReset', "Local\TiaBTC-Restart-$($backendProcess.Id)")
     }
 
     if (Test-Endpoint -Uri $frontendBaseUrl -ExpectedText $frontendEntryNeedle) {
@@ -203,7 +240,6 @@ try {
 
     Write-Host ""
     Write-Host "工作台已经启动：$frontendUrl" -ForegroundColor Green
-    Write-Host "关闭本窗口或按 Ctrl+C，将停止本次启动的服务。" -ForegroundColor DarkGray
     if (-not $NoBrowser) {
         Start-Process $frontendUrl
     }
@@ -212,16 +248,25 @@ try {
         return
     }
 
+    Write-Host "关闭本窗口或按 Ctrl+C，将停止本次启动的服务。" -ForegroundColor DarkGray
     while ($true) {
+        if ($restartSignal -and $restartSignal.WaitOne(1000)) {
+            $restartSignal.Dispose()
+            Stop-OwnedProcess -Process $backendProcess
+            if (-not $backendProcess.WaitForExit(5000)) { throw "旧数据服务未能按时退出。" }
+            $backendProcess = Start-WorkspaceBackend
+            $restartSignal = [System.Threading.EventWaitHandle]::new($false, 'AutoReset', "Local\TiaBTC-Restart-$($backendProcess.Id)")
+        }
         if ($backendProcess -and $backendProcess.HasExited) {
             throw "数据服务意外退出，请查看 .run/backend.err.log"
         }
         if ($frontendProcess -and $frontendProcess.HasExited) {
             throw "前端服务意外退出，请查看 .run/frontend.err.log"
         }
-        Start-Sleep -Seconds 1
+        if (-not $restartSignal) { Start-Sleep -Seconds 1 }
     }
 } finally {
+    if ($restartSignal) { $restartSignal.Dispose() }
     Stop-OwnedProcess -Process $frontendProcess
     Stop-OwnedProcess -Process $backendProcess
 }
