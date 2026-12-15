@@ -1,4 +1,4 @@
-import { useState, useLayoutEffect, useRef } from 'react';
+import { memo, useState, useLayoutEffect, useRef } from 'react';
 import type { ReplayState } from './replay-state';
 import { formatDateTimeLocalInput, parseDateTimeInput } from './free-replay-logic';
 import { formatChartTime } from '@/chart/chart-time';
@@ -30,7 +30,7 @@ interface FreeReplayPanelProps {
 
 const SPEEDS = [1, 2, 5, 10];
 
-export function FreeReplayPanel({
+export const FreeReplayPanel = memo(function FreeReplayPanel({
   replayState,
   visibleCandleTimeMs,
   activeSymbol,
@@ -398,4 +398,4 @@ export function FreeReplayPanel({
       </button>
     </div>
   );
-}
+});

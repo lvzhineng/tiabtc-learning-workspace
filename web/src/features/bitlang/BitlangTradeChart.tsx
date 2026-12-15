@@ -1,5 +1,5 @@
 import type { TradingSession } from '@/chart/trading-sessions';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Copy, Eye, EyeOff, RefreshCw } from 'lucide-react';
 import { buildTradeMarkers, type TradeMarkerEvent } from '@/chart/system-marker';
 import {
@@ -38,7 +38,7 @@ import {
 } from './bitlang-format';
 import type { AnnotatedBitlangTrade, BitlangTrade } from './bitlang-types';
 
-export function BitlangTradeChart({
+export const BitlangTradeChart = memo(function BitlangTradeChart({
   trade,
   symbolTrades,
   showOtherTrades,
@@ -438,7 +438,7 @@ export function BitlangTradeChart({
       )}
     </div>
   );
-}
+});
 
 function buildBitlangEvents(trades: BitlangTrade[]): TradeMarkerEvent[] {
   const events: TradeMarkerEvent[] = [];

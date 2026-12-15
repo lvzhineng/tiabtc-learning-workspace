@@ -6,6 +6,7 @@ import time
 from datetime import datetime
 
 from gate_cfd_provider import CFD_INTERVAL_MS, validate_cfd_scope, validate_cfd_position_scope
+from range_cache import missing_ranges_from_coverage
 
 # Version 1 certified the right endpoint even when Gate excluded that bar.
 # Keep old candles available offline and recheck only requested windows.
@@ -104,16 +105,7 @@ class CfdReplayData:
         for left, right, fetched_at, first_to_settle in self.live_ranges.get((symbol, interval), []):
             if 0 <= now - fetched_at < LIVE_CACHE_SECONDS and first_to_settle > closed_end:
                 coverage.append((left, right))
-        cursor, missing = start, []
-        for left, right in sorted(coverage):
-            if right < cursor or left > end:
-                continue
-            if left > cursor:
-                missing.append((cursor, min(end, left - 1)))
-            cursor = max(cursor, right + 1)
-        if cursor <= end:
-            missing.append((cursor, end))
-        return missing
+        return missing_ranges_from_coverage(coverage, start, end)
 
     def _fetch(self, symbol, interval, **params):
         key = (symbol, interval, tuple(sorted(params.items())))

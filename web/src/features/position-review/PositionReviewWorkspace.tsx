@@ -500,14 +500,20 @@ export function PositionReviewWorkspace({
 
   const pageCount = Math.max(1, Math.ceil(rows.length / PAGE_SIZE));
   const safePage = Math.min(page, pageCount - 1);
-  const pageRows = rows.slice(
-    safePage * PAGE_SIZE,
-    safePage * PAGE_SIZE + PAGE_SIZE
+  const pageRows = useMemo(
+    () => rows.slice(safePage * PAGE_SIZE, safePage * PAGE_SIZE + PAGE_SIZE),
+    [rows, safePage]
   );
-  const selectedRow = pageRows.find((row) => row.members.some((item) => matchesSelectedId(item, selectedId)))
-    ?? pageRows[0];
-  const selected = selectedRow?.members.find((item) => matchesSelectedId(item, selectedId))
-    ?? selectedRow?.members[0];
+  const selectedRow = useMemo(
+    () => pageRows.find((row) => row.members.some((item) => matchesSelectedId(item, selectedId)))
+      ?? pageRows[0],
+    [pageRows, selectedId]
+  );
+  const selected = useMemo(
+    () => selectedRow?.members.find((item) => matchesSelectedId(item, selectedId))
+      ?? selectedRow?.members[0],
+    [selectedRow, selectedId]
+  );
 
   useEffect(() => {
     if (loading || !selectedId || selectedId.includes('::')) return;
@@ -649,6 +655,14 @@ export function PositionReviewWorkspace({
     () => rows.map((row) => row.key),
     [rows]
   );
+  const selectedTagNames = useMemo(
+    () => selected
+      ? selected.tagIds
+          .map((id) => tags.find((tag) => tag.id === id)?.name || '')
+          .filter(Boolean)
+      : [],
+    [selected, tags]
+  );
 
   useReviewListKeyboard({
     enabled: viewMode === 'chart',
@@ -677,7 +691,7 @@ export function PositionReviewWorkspace({
   const isSyncStale =
     Number.isFinite(syncedAtMs) && Date.now() - syncedAtMs > SYNC_STALE_MS;
 
-  const handleSaveCredentials = async (
+  const handleSaveCredentials = useCallback(async (
     venue: ReviewVenue,
     creds: PositionReviewCredentialInput
   ) => {
@@ -701,9 +715,9 @@ export function PositionReviewWorkspace({
     } finally {
       setSavingVenue(null);
     }
-  };
+  }, []);
 
-  const handleSync = async () => {
+  const handleSync = useCallback(async () => {
     setSyncing(true);
     setError(null);
     try {
@@ -726,9 +740,9 @@ export function PositionReviewWorkspace({
     } finally {
       setSyncing(false);
     }
-  };
+  }, [applyState]);
 
-  const handleCacheAudit = async () => {
+  const handleCacheAudit = useCallback(async () => {
     setAuditingCache(true);
     try {
       const report = await fetchVenueCacheAudit();
@@ -756,23 +770,23 @@ export function PositionReviewWorkspace({
     } finally {
       setAuditingCache(false);
     }
-  };
+  }, []);
 
-  const updateSelected = (next: ReviewPosition) => {
+  const updateSelected = useCallback((next: ReviewPosition) => {
     setPositions((current) =>
       current.map((item) =>
         positionKey(item) === positionKey(next) ? { ...item, note: next.note } : item
       )
     );
-  };
+  }, []);
 
-  const updatePositionTags = (target: ReviewPosition, tagIds: number[]) => {
+  const updatePositionTags = useCallback((target: ReviewPosition, tagIds: number[]) => {
     setPositions((current) => current.map((item) =>
       positionKey(item) === positionKey(target) ? { ...item, tagIds } : item
     ));
-  };
+  }, []);
 
-  const handleTagDeleted = (deletedId: number) => {
+  const handleTagDeleted = useCallback((deletedId: number) => {
     setTags((current) => current.filter((tag) => tag.id !== deletedId));
     setPositions((current) =>
       current.map((pos) => ({
@@ -783,7 +797,37 @@ export function PositionReviewWorkspace({
     if (tagFilter === String(deletedId)) {
       setTagFilter('all');
     }
-  };
+  }, [tagFilter]);
+
+  const handleTagCreated = useCallback((tag: PositionTag) => {
+    setTags((current) =>
+      current.some((item) => item.id === tag.id) ? current : [...current, tag]
+    );
+  }, []);
+
+  const handleOpenAccounts = useCallback(() => setShowAccounts(true), []);
+  const handleCloseAccounts = useCallback(() => setShowAccounts(false), []);
+  const handleToggleMoreFilters = useCallback(
+    () => setShowMoreFilters((value) => !value),
+    []
+  );
+  const handleToggleWeekendBands = useCallback(
+    () => setShowWeekendBands((value) => !value),
+    []
+  );
+  const handleToggleOtherPositions = useCallback(
+    () => setShowOtherPositions((value) => !value),
+    []
+  );
+  const handleNoteUpdated = useCallback((positionId: string, note: string) => {
+    setPositions((current) =>
+      current.map((item) =>
+        matchesSelectedId(item, positionId)
+          ? { ...item, note }
+          : item
+      )
+    );
+  }, []);
 
   if (loading) {
     return (
@@ -846,7 +890,7 @@ export function PositionReviewWorkspace({
           isSyncStale={isSyncStale}
           error={error}
           onSync={handleSync}
-          onManageAccounts={() => setShowAccounts(true)}
+          onManageAccounts={handleOpenAccounts}
           search={search}
           onSearchChange={setSearch}
           side={side}
@@ -871,14 +915,14 @@ export function PositionReviewWorkspace({
           descending={descending}
           onDescendingChange={setDescending}
           showMoreFilters={showMoreFilters}
-          onToggleMoreFilters={() => setShowMoreFilters((v) => !v)}
+          onToggleMoreFilters={handleToggleMoreFilters}
           tagFilter={tagFilter}
           onTagFilterChange={setTagFilter}
           tags={tags}
           sessionBands={sessionBands}
           onSessionBandsChange={setSessionBands}
           showWeekendBands={showWeekendBands}
-          onToggleWeekendBands={() => setShowWeekendBands((v) => !v)}
+          onToggleWeekendBands={handleToggleWeekendBands}
         />
 
         {exnessImport?.warning && (
@@ -953,7 +997,7 @@ export function PositionReviewWorkspace({
         </div>
       </aside>
 
-      <PositionAccountDrawer open={showAccounts} onClose={() => setShowAccounts(false)}
+      <PositionAccountDrawer open={showAccounts} onClose={handleCloseAccounts}
         busy={savingVenue !== null || exnessConnecting || auditingCache || checkingFiles}>
         <div className="posrev-account-overview">
           <p>{syncedAt ? `上次同步 ${formatShanghaiTime(Date.parse(syncedAt))}` : '尚未同步账户'}</p>
@@ -993,7 +1037,7 @@ export function PositionReviewWorkspace({
         </details>
         <PositionReviewCredentialsModal isOpen={showAccounts} embedded
           venues={venues} savingVenue={savingVenue} auditingCache={auditingCache}
-          onClose={() => setShowAccounts(false)} onSaveCredentials={handleSaveCredentials} onAuditCache={handleCacheAudit} />
+          onClose={handleCloseAccounts} onSaveCredentials={handleSaveCredentials} onAuditCache={handleCacheAudit} />
       </PositionAccountDrawer>
 
       {viewMode === 'dashboard' ? (
@@ -1009,15 +1053,7 @@ export function PositionReviewWorkspace({
             exnessBalanceCurrency={exnessBalance?.currency}
             syncing={syncing}
             onSync={handleSync}
-            onNoteUpdated={(positionId, note) => {
-              setPositions((current) =>
-                current.map((item) =>
-                  matchesSelectedId(item, positionId)
-                    ? { ...item, note }
-                    : item
-                )
-              );
-            }}
+            onNoteUpdated={handleNoteUpdated}
             onNavigateToPosition={openPositionOnChart}
           />
         </section>
@@ -1110,7 +1146,7 @@ export function PositionReviewWorkspace({
             <PositionReviewChart
               key={selected.venue === 'exness' ? `${exnessMarket.marketKey}:${exnessMarketRevision}` : 'position-chart'}
               exnessMarketKey={selected.venue === 'exness' ? exnessMarket.marketKey : undefined}
-              tagNames={selected.tagIds.map((id) => tags.find((tag) => tag.id === id)?.name || '').filter(Boolean)}
+              tagNames={selectedTagNames}
               position={selected}
               row={selectedRow}
               positions={positions}
@@ -1120,7 +1156,7 @@ export function PositionReviewWorkspace({
               sessionBands={sessionBands}
               showWeekendBands={showWeekendBands}
               showOtherPositions={showOtherPositions}
-              onToggleOtherPositions={() => setShowOtherPositions((value) => !value)}
+              onToggleOtherPositions={handleToggleOtherPositions}
             />
             {showDetails && (
               <aside className="posrev-detail-drawer" aria-label="仓位复盘详情">
@@ -1158,7 +1194,7 @@ export function PositionReviewWorkspace({
                     tags={tags}
                     onChange={updateSelected}
                     onTagIdsChange={updatePositionTags}
-                    onTagsCreated={(tag) => setTags((current) => current.some((item) => item.id === tag.id) ? current : [...current, tag])}
+                    onTagsCreated={handleTagCreated}
                     onTagDeleted={handleTagDeleted}
                   />
                 </div>
@@ -1170,7 +1206,7 @@ export function PositionReviewWorkspace({
             {configured
               ? '没有符合筛选条件的仓位。'
               : <><span>连接账户后同步交易记录，或在账户管理中检查本机文件。</span>
-                <button type="button" className="ui-btn" onClick={() => setShowAccounts(true)}>账户管理</button></>}
+                <button type="button" className="ui-btn" onClick={handleOpenAccounts}>账户管理</button></>}
           </div>
         )}
       </section>

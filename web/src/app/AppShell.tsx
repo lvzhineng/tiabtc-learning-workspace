@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import { fetchSymbols, fetchChartConfig } from '@/api/market-api';
 import {
   Activity,
@@ -15,11 +15,7 @@ import {
 } from 'lucide-react';
 import { ShortcutHelpModal } from '@/ui/feedback/ShortcutHelpModal';
 import { SettingsModal } from '@/app/SettingsModal';
-import { ReviewSessionWorkspace } from '@/features/review-workspace/ReviewSessionWorkspace';
 import { TRADE_SETUP_PARAMS, parseTradeSetupLink, readTradeSetupSearch } from '@/features/review-workspace/trade-setup-link';
-import { LearningWorkspace } from '@/features/learning/LearningWorkspace';
-import { BitlangTradeWorkspace } from '@/features/bitlang/BitlangTradeWorkspace';
-import { PositionReviewWorkspace } from '@/features/position-review/PositionReviewWorkspace';
 import type { VideoItem } from '@/features/learning/learning-types';
 import type { VideoReviewContext } from '@/domain/review-context';
 import { parseVideoPublishedTimeMs } from '@/chart/chart-time';
@@ -28,6 +24,54 @@ type WorkspaceTab = 'learning' | 'review' | 'cfd' | 'bitlang' | 'positions';
 export type ThemeMode = 'dark' | 'light';
 
 const VIDEO_REVIEW_PARAMS = ['videoId', 'videoTitle', 'anchorTimeMs'];
+
+// Each workspace lives in its own chunk so the initial shell only downloads the
+// active workspace. Named exports are mapped to the default shape lazy expects.
+const ReviewSessionWorkspace = memo(
+  lazy(() =>
+    import('@/features/review-workspace/ReviewSessionWorkspace').then((module) => ({
+      default: module.ReviewSessionWorkspace,
+    }))
+  )
+);
+const LearningWorkspace = memo(
+  lazy(() =>
+    import('@/features/learning/LearningWorkspace').then((module) => ({
+      default: module.LearningWorkspace,
+    }))
+  )
+);
+const BitlangTradeWorkspace = memo(
+  lazy(() =>
+    import('@/features/bitlang/BitlangTradeWorkspace').then((module) => ({
+      default: module.BitlangTradeWorkspace,
+    }))
+  )
+);
+const PositionReviewWorkspace = memo(
+  lazy(() =>
+    import('@/features/position-review/PositionReviewWorkspace').then((module) => ({
+      default: module.PositionReviewWorkspace,
+    }))
+  )
+);
+
+const WORKSPACE_LOADING_LABEL: Record<WorkspaceTab, string> = {
+  learning: '正在读取视频清单数据...',
+  review: '正在打开行情复盘...',
+  cfd: '正在打开全球市场...',
+  bitlang: '正在读取 bit浪浪交割单...',
+  positions: '正在读取仓位复盘...',
+};
+
+function WorkspaceLoadingFallback({ label }: { label: string }) {
+  return (
+    <div className="app-workspace-loading" role="status" aria-live="polite">
+      <RefreshCw size={20} className="spin" />
+      <span>{label}</span>
+    </div>
+  );
+}
 
 function writeWorkspaceUrl(
   tab: WorkspaceTab,
@@ -212,7 +256,7 @@ export function AppShell() {
     [navigateToWorkspace]
   );
 
-  const handleOpenVideoReview = (video: VideoItem) => {
+  const handleOpenVideoReview = useCallback((video: VideoItem) => {
     const anchorTimeMs = parseVideoPublishedTimeMs(video.date, video.time);
     navigateToWorkspace('review', {
       mode: 'video',
@@ -221,7 +265,7 @@ export function AppShell() {
       symbol: 'BTCUSDT',
       anchorTimeMs,
     });
-  };
+  }, [navigateToWorkspace]);
 
   return (
     <div className="app-shell">
@@ -356,26 +400,28 @@ export function AppShell() {
       </div>
 
       <main className="app-body">
-        {activeTab === 'learning' ? (
-          <LearningWorkspace onOpenVideoReview={handleOpenVideoReview} />
-        ) : activeTab === 'review' ? (
-          <ReviewSessionWorkspace
-            key={`review:${urlRevision}:${videoReviewContext?.videoId ?? 'market'}`}
-            initialVideoContext={videoReviewContext}
-            themeMode={themeMode}
-            tradeSetup={activeTradeLink?.setup}
-            tradeSetupWarning={activeTradeLink?.warning}
-            onClearTradeSetup={activeTradeLink ? clearTradeSetupLink : undefined}
-          />
-        ) : activeTab === 'cfd' ? (
-          <ReviewSessionWorkspace key={`cfd:${urlRevision}`} market="cfd" themeMode={themeMode}
-            tradeSetup={activeTradeLink?.setup} tradeSetupWarning={activeTradeLink?.warning}
-            onClearTradeSetup={activeTradeLink ? clearTradeSetupLink : undefined} />
-        ) : activeTab === 'positions' ? (
-          <PositionReviewWorkspace themeMode={themeMode} />
-        ) : (
-          <BitlangTradeWorkspace themeMode={themeMode} />
-        )}
+        <Suspense fallback={<WorkspaceLoadingFallback label={WORKSPACE_LOADING_LABEL[activeTab]} />}>
+          {activeTab === 'learning' ? (
+            <LearningWorkspace onOpenVideoReview={handleOpenVideoReview} />
+          ) : activeTab === 'review' ? (
+            <ReviewSessionWorkspace
+              key={`review:${urlRevision}:${videoReviewContext?.videoId ?? 'market'}`}
+              initialVideoContext={videoReviewContext}
+              themeMode={themeMode}
+              tradeSetup={activeTradeLink?.setup}
+              tradeSetupWarning={activeTradeLink?.warning}
+              onClearTradeSetup={activeTradeLink ? clearTradeSetupLink : undefined}
+            />
+          ) : activeTab === 'cfd' ? (
+            <ReviewSessionWorkspace key={`cfd:${urlRevision}`} market="cfd" themeMode={themeMode}
+              tradeSetup={activeTradeLink?.setup} tradeSetupWarning={activeTradeLink?.warning}
+              onClearTradeSetup={activeTradeLink ? clearTradeSetupLink : undefined} />
+          ) : activeTab === 'positions' ? (
+            <PositionReviewWorkspace themeMode={themeMode} />
+          ) : (
+            <BitlangTradeWorkspace themeMode={themeMode} />
+          )}
+        </Suspense>
       </main>
 
       <ShortcutHelpModal

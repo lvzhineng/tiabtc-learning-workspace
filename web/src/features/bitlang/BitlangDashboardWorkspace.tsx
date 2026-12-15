@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { memo, useEffect, useMemo, useState } from 'react';
 import type { BitlangTag } from '@/api/bitlang-review-api';
 import type { ReviewPosition } from '@/features/position-review/position-review-types';
 import {
@@ -83,7 +83,7 @@ function toDashboardPosition(trade: AnnotatedBitlangTrade): ReviewPosition {
   };
 }
 
-export function BitlangDashboardWorkspace({
+export const BitlangDashboardWorkspace = memo(function BitlangDashboardWorkspace({
   trades,
   tags,
   snapshotEndMs,
@@ -240,4 +240,4 @@ export function BitlangDashboardWorkspace({
       }
     />
   );
-}
+});

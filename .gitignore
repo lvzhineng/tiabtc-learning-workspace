@@ -13,3 +13,7 @@ data/exness/*.csv
 config.local.json
 video-catalog.csv
 video-source.json
+.playwright-mcp/
+docs/precious-metals-bottom-lead-tradingview.md
+docs/趋势假突破信号扫描-加密前20-展示链接.xlsx
+research/

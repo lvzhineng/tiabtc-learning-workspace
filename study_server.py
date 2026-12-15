@@ -33,10 +33,25 @@ from cfd_replay_data import CfdReplayData
 from market_data_provider import CcxtBybitMarketDataProvider
 from position_fill_assignment import assign_fills_to_positions
 from position_review_reader import read_positions
-from performance_metrics import performance_snapshot
+from performance_metrics import performance_snapshot, record_request_duration
+from market_cache import (
+    INTERVAL_MILLISECONDS,
+    closed_candle_time_gaps,
+    closed_range_defects,
+    current_open_candle_timestamp,
+    latest_closed_candle_timestamp,
+    live_trailing_window,
+    market_cache_coverage_ranges,
+    market_range_chunks,
+    merge_touching_ranges,
+    missing_from_cached_rows,
+    request_needs_trailing_refresh,
+    trailing_refresh_bar_count,
+    trade_candle_window,
+)
 import video_catalog
 import workspace_config
-from workspace_schema import WORKSPACE_TABLES_SQL
+from workspace_schema import WORKSPACE_TABLES_SQL, check_workspace_version, migrate_workspace_schema
 from review_session_store import ReviewSessionNotFoundError, ReviewSessionStore
 from exness_importer import ExnessImporter
 from exness_market_provider import ExnessMarketDataProvider, market_scope, native_symbol, validate_credentials as validate_exness_credentials
@@ -54,7 +69,7 @@ PORT = 8765
 API_VERSION = 32
 VALID_STATUSES = {"unlearned", "learning", "learned"}
 VALID_SYMBOLS = {"BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "DOGEUSDT", "XRPUSDT"}
-VALID_INTERVALS = {"1", "5", "15", "60", "240", "D", "W"}
+VALID_INTERVALS = set(INTERVAL_MILLISECONDS)
 VALID_DRAWING_TYPES = {
     "TrendLine", "HorizontalLine", "HorizontalRay", "VerticalLine", "FibRetracement", "Ray",
     "ExtendedLine", "Arrow", "Rectangle", "ParallelChannel", "ShortPosition", "LongPosition",
@@ -72,19 +87,8 @@ DRAWING_POINT_COUNTS = {
 SYSTEM_DRAWING_PREFIX = "__system__:"
 GLOBAL_DRAWING_SCOPE = "__global__"
 MAX_DRAWING_JSON_BYTES = 200_000
-INTERVAL_MILLISECONDS = {
-    "1": 60_000,
-    "5": 5 * 60_000,
-    "15": 15 * 60_000,
-    "60": 60 * 60_000,
-    "240": 4 * 60 * 60_000,
-    "D": 24 * 60 * 60_000,
-    "W": 7 * 24 * 60 * 60_000,
-}
 FETCH_FAILURE_COOLDOWN_SECONDS = 60
 TRAILING_REFRESH_COOLDOWN_SECONDS = 90
-MAX_INTERNAL_HOLE_BARS = 4
-CANDLE_DISCONTINUITY_RATIO = 0.0005
 RANGE_REPAIR_COOLDOWN_SECONDS = 600
 DATABASE_LOCK = threading.RLock()
 STATE_LOCK = threading.RLock()
@@ -106,9 +110,9 @@ POSITION_REVIEW_VENUES = ("bitget", "gate")
 POSITION_REVIEW_BYBIT_CANDLE_SYMBOLS = frozenset({"BTCUSDT", "ETHUSDT"})
 TAG_COLORS = ("#3b82f6", "#10b981", "#f59e0b", "#ef4444", "#8b5cf6", "#14b8a6")
 BITLANG_TRADE_ID_RE = re.compile(r"^[0-9a-f]{64}$")
-MAX_CANDLES_PER_RESPONSE = 3000
 CACHE_AUDIT_MAX_RANGES = 1000
 CACHE_AUDIT_MAX_CANDLES_PER_RANGE = 20000
+SLOW_REQUEST_LOG_MS = 500
 
 
 class SyncInProgressError(RuntimeError):
@@ -195,6 +199,25 @@ def database():
         connection.close()
 
 
+@contextmanager
+def read_database():
+    """Open a lock-free WAL read transaction for concurrent readers.
+
+    Writers keep serializing through ``DATABASE_LOCK``; readers only need a
+    consistent snapshot. ``BEGIN`` guarantees that every SELECT in the block
+    observes the same snapshot even without holding the global lock.
+    """
+    connection = sqlite3.connect(DATABASE_FILE, timeout=30)
+    connection.row_factory = sqlite3.Row
+    connection.execute("PRAGMA busy_timeout=30000")
+    try:
+        connection.execute("PRAGMA query_only=ON")
+        connection.execute("BEGIN")
+        yield connection
+    finally:
+        connection.close()
+
+
 CFD_PROVIDER = GateCfdMarketDataProvider()
 CFD_CATALOG = GateCfdSymbolCatalog(CFD_PROVIDER, RUN_DIR / "cfd-symbols.json")
 CFD_REPLAY = CfdReplayData(database, DATABASE_LOCK, CFD_PROVIDER)
@@ -204,47 +227,10 @@ def initialize_database():
     if DATABASE_FILE == DEFAULT_DATABASE_FILE and not DATABASE_FILE.exists() and SEED_DATABASE_FILE.exists():
         shutil.copy2(SEED_DATABASE_FILE, DATABASE_FILE)
     with DATABASE_LOCK, database() as connection:
+        check_workspace_version(connection)
         connection.execute("PRAGMA journal_mode=WAL")
         connection.executescript(WORKSPACE_TABLES_SQL)
-        cfd_range_columns = {
-            row["name"] for row in connection.execute("PRAGMA table_info(cfd_cache_ranges)")
-        }
-        if "cache_version" not in cfd_range_columns:
-            # Legacy ranges may contain bars captured before close. Keep the
-            # candles, but verify requested windows before trusting coverage.
-            connection.execute(
-                "ALTER TABLE cfd_cache_ranges ADD COLUMN cache_version INTEGER NOT NULL DEFAULT 0"
-            )
-        fill_columns = {
-            row["name"]
-            for row in connection.execute("PRAGMA table_info(position_fills)").fetchall()
-        }
-        if "order_id" not in fill_columns:
-            connection.execute("ALTER TABLE position_fills ADD COLUMN order_id TEXT")
-        position_columns = {
-            row["name"]
-            for row in connection.execute("PRAGMA table_info(exchange_positions)").fetchall()
-        }
-        if "contract_size" not in position_columns:
-            connection.execute(
-                "ALTER TABLE exchange_positions ADD COLUMN contract_size REAL"
-            )
-        drawing_columns = {
-            row["name"] for row in connection.execute("PRAGMA table_info(chart_drawings)").fetchall()
-        }
-        expected_columns = {
-            "id", "video_id", "symbol", "interval", "tool_type",
-            "tool_json", "created_at", "updated_at",
-        }
-        if drawing_columns != expected_columns:
-            raise RuntimeError(
-                "chart_drawings 表结构与当前版本不兼容。为避免丢失画图数据，"
-                "服务不会自动删表；请先备份数据库并执行显式迁移。"
-            )
-        connection.execute(
-            "UPDATE chart_drawings SET video_id = ? WHERE video_id <> ?",
-            (GLOBAL_DRAWING_SCOPE, GLOBAL_DRAWING_SCOPE),
-        )
+        migrate_workspace_schema(connection, GLOBAL_DRAWING_SCOPE)
         connection.execute(
             "CREATE INDEX IF NOT EXISTS idx_chart_drawings_scope ON chart_drawings (symbol)"
         )
@@ -255,7 +241,7 @@ def initialize_database():
 
 
 def get_offline_mode():
-    with DATABASE_LOCK, database() as connection:
+    with read_database() as connection:
         row = connection.execute("SELECT value FROM app_settings WHERE key = 'offline_mode'").fetchone()
     return row is None or str(row["value"]).lower() not in {"0", "false", "off"}
 
@@ -278,7 +264,7 @@ def validate_market_scope(symbol, interval, *, allow_catalog=False):
     if interval not in VALID_INTERVALS:
         raise ValueError("不支持该 K 线周期")
     if symbol not in VALID_SYMBOLS:
-        with DATABASE_LOCK, database() as connection:
+        with read_database() as connection:
             if connection.execute(
                 "SELECT 1 FROM custom_symbols WHERE symbol = ?",
                 (symbol,),
@@ -303,27 +289,8 @@ def validate_review_market_scope(symbol, interval):
     validate_market_scope(symbol, interval, allow_catalog=True)
 
 
-def _missing_from_cached_ranges(rows, start_timestamp, end_timestamp):
-    """Subtract ordered cached ranges from an inclusive requested interval."""
-    missing = []
-    cursor = start_timestamp
-    for row in rows:
-        range_start = max(start_timestamp, int(row["start_timestamp"]))
-        range_end = min(end_timestamp, int(row["end_timestamp"]))
-        if range_end < cursor:
-            continue
-        if range_start > cursor:
-            missing.append((cursor, range_start - 1))
-        cursor = max(cursor, range_end + 1)
-        if cursor > end_timestamp:
-            break
-    if cursor <= end_timestamp:
-        missing.append((cursor, end_timestamp))
-    return missing
-
-
 def missing_cached_ranges(symbol, interval, start_timestamp, end_timestamp):
-    with DATABASE_LOCK, database() as connection:
+    with read_database() as connection:
         rows = connection.execute(
             """SELECT start_timestamp, end_timestamp FROM market_cache_ranges
                WHERE symbol = ? AND interval = ?
@@ -331,7 +298,7 @@ def missing_cached_ranges(symbol, interval, start_timestamp, end_timestamp):
                ORDER BY start_timestamp ASC""",
             (symbol, interval, start_timestamp, end_timestamp),
         ).fetchall()
-    return _missing_from_cached_ranges(rows, start_timestamp, end_timestamp)
+    return missing_from_cached_rows(rows, start_timestamp, end_timestamp)
 
 
 def cached_range_contains(symbol, interval, start_timestamp, end_timestamp):
@@ -354,125 +321,6 @@ def fetch_market_candles(symbol, interval, start_timestamp, end_timestamp):
         start_timestamp,
         end_timestamp,
     )
-
-
-def market_range_chunks(interval, start_timestamp, end_timestamp, limit=1000):
-    interval_milliseconds = INTERVAL_MILLISECONDS[interval]
-    cursor = start_timestamp
-    chunk_span = interval_milliseconds * limit
-    while cursor <= end_timestamp:
-        chunk_end = min(end_timestamp, cursor + chunk_span - 1)
-        yield cursor, chunk_end
-        cursor = chunk_end + 1
-
-
-def candle_row_timestamp(candle):
-    if isinstance(candle, dict):
-        return int(candle["timestamp"])
-    return int(candle[2])
-
-
-def merge_touching_ranges(ranges):
-    if not ranges:
-        return []
-    ordered = sorted((int(start), int(end)) for start, end in ranges)
-    merged = [list(ordered[0])]
-    for start, end in ordered[1:]:
-        if start <= merged[-1][1] + 1:
-            merged[-1][1] = max(merged[-1][1], end)
-        else:
-            merged.append([start, end])
-    return [(start, end) for start, end in merged]
-
-
-def market_cache_coverage_ranges(interval, start_timestamp, end_timestamp, candles):
-    """Mark only closed, contiguous bars as cached.
-
-    The current open bar is stored for display but must stay uncached so the
-    next close can overwrite a partial snapshot. Internal holes stay uncached
-    so a later request can fill them instead of treating empty space as data.
-    """
-    interval_ms = INTERVAL_MILLISECONDS[interval]
-    last_closed = latest_closed_candle_timestamp(interval)
-    start_timestamp = int(start_timestamp)
-    coverage_end = min(int(end_timestamp), last_closed + interval_ms - 1)
-    if coverage_end < start_timestamp:
-        return []
-
-    closed_timestamps = sorted(
-        {
-            timestamp
-            for timestamp in (candle_row_timestamp(candle) for candle in candles)
-            if start_timestamp <= timestamp <= last_closed
-        }
-    )
-    if not closed_timestamps:
-        return [(start_timestamp, coverage_end)]
-
-    segments = []
-    run_start = run_end = closed_timestamps[0]
-    for timestamp in closed_timestamps[1:]:
-        if timestamp == run_end + interval_ms:
-            run_end = timestamp
-        else:
-            segments.append((run_start, run_end + interval_ms - 1))
-            run_start = run_end = timestamp
-    segments.append((run_start, run_end + interval_ms - 1))
-
-    first_ts = closed_timestamps[0]
-    prefix_ms = first_ts - start_timestamp
-    if prefix_ms > MAX_INTERNAL_HOLE_BARS * interval_ms:
-        segments.append((start_timestamp, first_ts - 1))
-    return merge_touching_ranges(segments)
-
-
-def closed_range_defects(interval, start_timestamp, end_timestamp, candles):
-    """Find cache holes of any length and frozen partial bars in a closed window."""
-    interval_ms = INTERVAL_MILLISECONDS[interval]
-    last_closed = latest_closed_candle_timestamp(interval)
-    lo = int(start_timestamp)
-    hi = min(int(end_timestamp), last_closed)
-    closed = [
-        candle
-        for candle in candles
-        if lo <= int(candle["timestamp"]) <= hi
-    ]
-    if len(closed) < 2:
-        return []
-    defects = []
-    for previous, current in zip(closed, closed[1:]):
-        prev_ts = int(previous["timestamp"])
-        curr_ts = int(current["timestamp"])
-        delta = curr_ts - prev_ts
-        if delta <= 0:
-            continue
-        if delta > interval_ms:
-            defects.append((prev_ts + interval_ms, curr_ts - 1))
-            continue
-        prev_close = float(previous["close"])
-        curr_open = float(current["open"])
-        if prev_close <= 0:
-            continue
-        if abs(curr_open - prev_close) / prev_close < CANDLE_DISCONTINUITY_RATIO:
-            continue
-        defects.append((prev_ts, curr_ts + interval_ms - 1))
-    return merge_touching_ranges(defects)
-
-
-def closed_candle_time_gaps(interval, start_timestamp, end_timestamp, candles):
-    """Find missing bars between observed closed candles, regardless of cache claims."""
-    interval_ms = INTERVAL_MILLISECONDS[interval]
-    hi = min(int(end_timestamp), latest_closed_candle_timestamp(interval))
-    timestamps = [
-        int(candle["timestamp"])
-        for candle in candles
-        if int(start_timestamp) <= int(candle["timestamp"]) <= hi
-    ]
-    return [
-        (previous + interval_ms, current - 1)
-        for previous, current in zip(timestamps, timestamps[1:])
-        if current > previous + interval_ms
-    ]
 
 
 def unrepaired_ranges(symbol, interval, ranges):
@@ -644,33 +492,6 @@ def warm_up_market_provider():
     warm_up_venue_market_providers()
 
 
-def current_open_candle_timestamp(interval, now_timestamp=None):
-    now_timestamp = int(time.time() * 1000) if now_timestamp is None else now_timestamp
-    interval_milliseconds = INTERVAL_MILLISECONDS[interval]
-    alignment_offset = 4 * 86_400_000 if interval == "W" else 0
-    return (
-        (now_timestamp - alignment_offset) // interval_milliseconds * interval_milliseconds
-        + alignment_offset
-    )
-
-
-def latest_closed_candle_timestamp(interval, now_timestamp=None):
-    return current_open_candle_timestamp(interval, now_timestamp) - INTERVAL_MILLISECONDS[interval]
-
-
-def trailing_refresh_bar_count(interval):
-    # Any interval can be cached while its newest bar is still open. Refresh a
-    # small tail after every newly closed boundary so replay never reuses that
-    # partial snapshot as a final candle.
-    if interval == "W":
-        return 4
-    if interval == "D":
-        return 14
-    if interval == "240":
-        return 6
-    return 3
-
-
 def trailing_refresh_is_fresh(
     fetch_key,
     interval,
@@ -684,26 +505,6 @@ def trailing_refresh_is_fresh(
         and now_monotonic - MARKET_TRAILING_REFRESH_AT.get(fetch_key, 0)
         < TRAILING_REFRESH_COOLDOWN_SECONDS
     )
-
-
-def live_trailing_window(interval, now_timestamp=None):
-    bar_count = trailing_refresh_bar_count(interval)
-    if bar_count <= 0:
-        return None
-    now_timestamp = int(time.time() * 1000) if now_timestamp is None else now_timestamp
-    interval_milliseconds = INTERVAL_MILLISECONDS[interval]
-    open_ts = current_open_candle_timestamp(interval, now_timestamp)
-    refresh_start = open_ts - interval_milliseconds * (bar_count - 1)
-    refresh_end = open_ts + interval_milliseconds - 1
-    return refresh_start, refresh_end
-
-
-def request_needs_trailing_refresh(interval, start_timestamp, end_timestamp):
-    window = live_trailing_window(interval)
-    if window is None:
-        return False
-    refresh_start, refresh_end = window
-    return end_timestamp >= refresh_start and start_timestamp <= refresh_end
 
 
 def refresh_trailing_candles(
@@ -988,30 +789,6 @@ def load_chart_candles(symbol, interval, anchor_timestamp):
         "source": source,
         "warning": warning,
     }
-
-
-def trade_candle_window(entry_timestamp, exit_timestamp, interval, now_timestamp=None):
-    if now_timestamp is None:
-        now_timestamp = int(time.time() * 1000)
-    interval_ms = INTERVAL_MILLISECONDS[interval]
-    exit_timestamp = min(exit_timestamp, now_timestamp)
-    holding_bars = max(
-        1,
-        math.ceil((exit_timestamp - entry_timestamp) / interval_ms),
-    )
-    padding_bars = 200 if holding_bars < 400 else 50
-    start_timestamp = entry_timestamp - interval_ms * padding_bars
-    end_timestamp = min(now_timestamp, exit_timestamp + interval_ms * padding_bars)
-    span_bars = max(1, math.ceil((end_timestamp - start_timestamp) / interval_ms) + 1)
-    if span_bars <= MAX_CANDLES_PER_RESPONSE:
-        return start_timestamp, end_timestamp, False
-    pad = min(padding_bars, 40)
-    start_timestamp = entry_timestamp - interval_ms * pad
-    end_timestamp = min(
-        now_timestamp,
-        start_timestamp + interval_ms * (MAX_CANDLES_PER_RESPONSE - 1),
-    )
-    return start_timestamp, end_timestamp, True
 
 
 def load_bitlang_trade_candles(symbol, interval, entry_timestamp, exit_timestamp):
@@ -1317,7 +1094,7 @@ def list_drawings(video_id, symbol, interval):
     validate_review_market_scope(symbol, interval)
     if not video_id or "/" in video_id or len(video_id) > 100:
         raise ValueError("视频 ID 无效")
-    with DATABASE_LOCK, database() as connection:
+    with read_database() as connection:
         rows = connection.execute(
             """SELECT interval, tool_json FROM chart_drawings
                WHERE symbol = ?
@@ -1340,7 +1117,7 @@ def get_all_symbols():
         {"symbol": "DOGEUSDT", "name": "DOGEUSDT 永续", "custom": False},
         {"symbol": "XRPUSDT", "name": "XRPUSDT 永续", "custom": False},
     ]
-    with DATABASE_LOCK, database() as connection:
+    with read_database() as connection:
         rows = connection.execute("SELECT symbol, name FROM custom_symbols ORDER BY added_at ASC").fetchall()
     customs = [{"symbol": row["symbol"], "name": row["name"], "custom": True} for row in rows]
     preset_symbols = {item["symbol"] for item in preset}
@@ -1450,7 +1227,7 @@ def add_custom_symbol(symbol_str):
 def get_paper_trades(symbol=None):
     if symbol:
         validate_market_scope(symbol, "60")
-    with DATABASE_LOCK, database() as connection:
+    with read_database() as connection:
         if symbol:
             rows = connection.execute(
                 "SELECT * FROM paper_trades WHERE symbol = ? ORDER BY created_at DESC",
@@ -1638,7 +1415,7 @@ def list_position_drawings(venue, position_id, symbol, interval):
     venue, position_id, symbol, _interval = _validate_position_drawing_scope(
         venue, position_id, symbol, interval
     )
-    with DATABASE_LOCK, database() as connection:
+    with read_database() as connection:
         _ensure_position_drawing_scope_exists(connection, venue, position_id, symbol)
         rows = connection.execute(
             """SELECT interval, tool_json FROM position_drawings
@@ -1773,7 +1550,7 @@ def _decrypt_secret(value):
 
 
 def _app_setting(key, default=None):
-    with DATABASE_LOCK, database() as connection:
+    with read_database() as connection:
         row = connection.execute(
             "SELECT value FROM app_settings WHERE key = ?",
             (key,),
@@ -1796,7 +1573,7 @@ EXNESS_MARKET_PROVIDER = ExnessMarketDataProvider()
 
 
 def _exness_settings():
-    with DATABASE_LOCK, database() as connection:
+    with read_database() as connection:
         return {row["key"]: row["value"] for row in connection.execute(
             "SELECT key, value FROM app_settings WHERE key IN (?, ?, ?, ?, ?)", EXNESS_SETTING_KEYS)}
 
@@ -1875,7 +1652,7 @@ def save_bitget_credentials(payload):
 
 
 def load_bitget_credentials():
-    with DATABASE_LOCK, database() as connection:
+    with read_database() as connection:
         rows = connection.execute(
             "SELECT key, value FROM app_settings WHERE key IN (?, ?, ?)",
             (
@@ -1929,7 +1706,7 @@ def save_gate_credentials(payload, venue="gate"):
 
 
 def load_gate_credentials(venue="gate"):
-    with DATABASE_LOCK, database() as connection:
+    with read_database() as connection:
         rows = connection.execute(
             "SELECT key, value FROM app_settings WHERE key IN (?, ?)",
             (f"{venue}_api_key_enc", f"{venue}_api_secret_enc"),
@@ -2450,7 +2227,7 @@ def _read_position_tags(connection):
 
 
 def list_position_tags():
-    with DATABASE_LOCK, database() as connection:
+    with read_database() as connection:
         return _read_position_tags(connection)
 
 
@@ -2583,7 +2360,7 @@ def _read_bitlang_tags(connection):
 
 
 def get_bitlang_review_state():
-    with DATABASE_LOCK, database() as connection:
+    with read_database() as connection:
         notes_rows = connection.execute(
             "SELECT trade_id, note FROM bitlang_trade_notes"
         ).fetchall()
@@ -2749,7 +2526,7 @@ def list_bitlang_drawings(trade_id, symbol, interval):
     trade_id, symbol, _interval = _validate_bitlang_drawing_scope(
         trade_id, symbol, interval
     )
-    with DATABASE_LOCK, database() as connection:
+    with read_database() as connection:
         rows = connection.execute(
             """SELECT interval, tool_json FROM bitlang_trade_drawings
                WHERE trade_id = ? AND symbol = ?
@@ -2858,15 +2635,13 @@ def _read_position_review(connection):
 
 
 def list_position_review():
-    with DATABASE_LOCK, database() as connection:
-        connection.execute("BEGIN")
+    with read_database() as connection:
         return _read_position_review(connection)
 
 
 def get_position_review_state():
     import_status = EXNESS_IMPORTER.status()
-    with DATABASE_LOCK, database() as connection:
-        connection.execute("BEGIN")
+    with read_database() as connection:
         settings = {
             row["key"]: row["value"]
             for row in connection.execute(
@@ -2978,7 +2753,7 @@ def venue_market_fetch_lock(venue, symbol, interval):
 
 
 def missing_venue_cached_ranges(venue, symbol, interval, start_timestamp, end_timestamp):
-    with DATABASE_LOCK, database() as connection:
+    with read_database() as connection:
         rows = connection.execute(
             """SELECT start_timestamp, end_timestamp
                FROM venue_market_cache_ranges
@@ -2987,7 +2762,7 @@ def missing_venue_cached_ranges(venue, symbol, interval, start_timestamp, end_ti
                ORDER BY start_timestamp ASC""",
             (venue, symbol, interval, start_timestamp, end_timestamp),
         ).fetchall()
-    return _missing_from_cached_ranges(rows, start_timestamp, end_timestamp)
+    return missing_from_cached_rows(rows, start_timestamp, end_timestamp)
 
 
 def merge_venue_market_cache_range(
@@ -3224,7 +2999,7 @@ EXNESS_REFERENCE_SYMBOLS = {"USTEC": "NAS100", "NAS100": "NAS100", "US500": "US5
 
 
 def _exness_native_symbol(symbol):
-    with DATABASE_LOCK, database() as connection:
+    with read_database() as connection:
         row = connection.execute(
             "SELECT unified_symbol FROM exchange_positions WHERE venue='exness' AND chart_symbol=? LIMIT 1", (symbol,)
         ).fetchone()
@@ -3267,7 +3042,7 @@ def load_position_review_candles(
     is_cfd = preferred_venue == "gate-cfd"
     if is_cfd:
         validate_cfd_position_scope(symbol, interval)
-        with DATABASE_LOCK, database() as connection:
+        with read_database() as connection:
             if not connection.execute(
                 "SELECT 1 FROM exchange_positions WHERE venue=? AND chart_symbol=? LIMIT 1", (preferred_venue, symbol)
             ).fetchone():
@@ -3354,7 +3129,7 @@ def audit_venue_market_cache(sample_limit=200):
     inconsistent = []
     consistent_count = 0
     inconsistent_total = 0
-    with DATABASE_LOCK, database() as connection:
+    with read_database() as connection:
         range_count = int(
             connection.execute(
                 "SELECT COUNT(*) FROM venue_market_cache_ranges"
@@ -3449,6 +3224,35 @@ def audit_venue_market_cache(sample_limit=200):
 
 
 class StudyHandler(BaseHTTPRequestHandler):
+    def _request_operation(self):
+        # The default access log includes the entire request line, including queries.
+        try:
+            path = urlparse(getattr(self, "path", "")).path
+        except ValueError:
+            path = ""
+        return f"{self.command or '-'} {path or '-'}"
+
+    def log_request(self, code="-", size="-"):
+        if isinstance(code, HTTPStatus):
+            code = code.value
+        self.log_message("%s status=%s", self._request_operation(), code)
+
+    def send_error(self, code, message=None, explain=None):
+        # Parser errors can contain the raw request line and precede self.headers.
+        self.close_connection = True
+        error = {
+            HTTPStatus.NOT_FOUND: "接口不存在",
+            HTTPStatus.NOT_IMPLEMENTED: "不支持该请求方法",
+            HTTPStatus.REQUEST_URI_TOO_LONG: "请求地址过长",
+            HTTPStatus.REQUEST_HEADER_FIELDS_TOO_LARGE: "请求头过大",
+            HTTPStatus.HTTP_VERSION_NOT_SUPPORTED: "不支持该 HTTP 版本",
+        }.get(code, "请求格式无效")
+        return self.send_json(code, {"error": error})
+
+    def handle_one_request(self):
+        self._request_started_at = time.perf_counter()
+        return super().handle_one_request()
+
     def do_GET(self):
         parsed = urlparse(self.path)
         query = parse_qs(parsed.query)
@@ -3868,7 +3672,7 @@ class StudyHandler(BaseHTTPRequestHandler):
             return self.send_error(HTTPStatus.NOT_FOUND)
         video_id = unquote(path.removeprefix("/api/state/"))
         if not video_id or "/" in video_id or len(video_id) > 100:
-            return self.send_error(HTTPStatus.BAD_REQUEST, "无效的视频 ID")
+            return self.send_json(HTTPStatus.BAD_REQUEST, {"error": "无效的视频 ID"})
         try:
             length = int(self.headers.get("Content-Length", "0"))
             payload = json.loads(self.rfile.read(length).decode("utf-8")) if length else None
@@ -3920,26 +3724,35 @@ class StudyHandler(BaseHTTPRequestHandler):
         return json.loads(self.rfile.read(length).decode("utf-8")) if length else {}
 
     def send_json(self, status, payload):
+        started_at = getattr(self, "_request_started_at", None)
         content = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-        accept_encoding = self.headers.get("Accept-Encoding", "")
-        if "gzip" in accept_encoding and len(content) > 1024:
-            compressed = gzip.compress(content, compresslevel=6)
-            self.send_response(status)
-            self.send_header("Content-Type", "application/json; charset=utf-8")
-            self.send_header("Content-Encoding", "gzip")
-            self.send_header("Content-Length", str(len(compressed)))
-            self.end_headers()
-            self.wfile.write(compressed)
-            return
-
+        accept_encoding = getattr(self, "headers", {}).get("Accept-Encoding", "")
+        compressed = "gzip" in accept_encoding and len(content) > 1024
+        if compressed:
+            content = gzip.compress(content, compresslevel=6)
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
+        if compressed:
+            self.send_header("Content-Encoding", "gzip")
         self.send_header("Content-Length", str(len(content)))
         self.end_headers()
-        self.wfile.write(content)
+        if self.command != "HEAD":
+            self.wfile.write(content)
+        self._record_request_duration(status, started_at)
+
+    def _record_request_duration(self, status, started_at):
+        if started_at is None:
+            return
+        duration_ms = (time.perf_counter() - started_at) * 1000
+        if duration_ms < SLOW_REQUEST_LOG_MS:
+            return
+        operation = self._request_operation()
+        record_request_duration(operation, duration_ms, int(status))
+        print(f"[http] slow {operation} status={int(status)} {duration_ms:.0f}ms", flush=True)
 
     def log_message(self, format, *args):
-        print(f"{self.client_address[0]} - {format % args}")
+        timestamp = datetime.now().astimezone().isoformat(timespec="seconds")
+        print(f"[{timestamp}] {self.client_address[0]} - {format % args}", flush=True)
 
 
 if __name__ == "__main__":

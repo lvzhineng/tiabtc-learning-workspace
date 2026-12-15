@@ -1,5 +1,5 @@
 import type { TradingSession } from '@/chart/trading-sessions';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Copy, Eye, EyeOff, GitCommit, RefreshCw } from 'lucide-react';
 import { buildTradeMarkers, type TradeMarkerEvent } from '@/chart/system-marker';
 import {
@@ -41,7 +41,7 @@ const EMPTY_CANDLES: Candlestick[] = [];
 
 type EdgeIssue = { anchorMs: number; message: string; failed: boolean };
 
-export function PositionReviewChart({
+export const PositionReviewChart = memo(function PositionReviewChart({
   position,
   row,
   positions,
@@ -539,7 +539,7 @@ export function PositionReviewChart({
       )}
     </div>
   );
-}
+});
 
 function buildPositionEvents(positions: ReviewPosition[]): TradeMarkerEvent[] {
   const events: TradeMarkerEvent[] = [];

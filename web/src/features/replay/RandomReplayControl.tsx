@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useRef, useState } from 'react';
 import { Shuffle } from 'lucide-react';
 import type { ReviewTimeframe } from '@/domain/timeframe';
 import { toast } from '@/ui/feedback/toast';
@@ -18,7 +18,7 @@ interface Props {
   prefetchEnabled?: boolean;
 }
 
-export function RandomReplayControl({ market, symbol, timeframe, disabled, onBegin, onStart, onStartDay,
+export const RandomReplayControl = memo(function RandomReplayControl({ market, symbol, timeframe, disabled, onBegin, onStart, onStartDay,
   prefetchEnabled = true }: Props) {
   const [pending, setPending] = useState(false);
   const [progress, setProgress] = useState('');
@@ -120,4 +120,4 @@ export function RandomReplayControl({ market, symbol, timeframe, disabled, onBeg
       {pending && <span role="status">{progress}</span>}
     </div>
   );
-}
+});

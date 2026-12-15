@@ -35,6 +35,7 @@ import {
 } from '@/features/review-workspace/useReviewListKeyboard';
 import { BitlangDashboardWorkspace } from './BitlangDashboardWorkspace';
 import { BitlangTradeChart } from './BitlangTradeChart';
+import { BitlangTradeListItem } from './BitlangTradeListItem';
 import { BitlangTradePanel } from './BitlangTradePanel';
 import { ReviewQueueButton } from '@/features/review-workspace/ReviewQueueButton';
 import { writeLocalUiState } from '@/ui/persistence/local-ui-state';
@@ -51,7 +52,6 @@ import {
   bybitSymbol,
   formatHoldingMinutes,
   formatNumber,
-  formatPercent,
   formatTradeTime,
 } from './bitlang-format';
 import type {
@@ -344,14 +344,14 @@ export function BitlangTradeWorkspace({
 
   const pageCount = Math.max(1, Math.ceil(filteredTrades.length / PAGE_SIZE));
   const safePage = Math.min(page, pageCount);
-  const pageTrades = filteredTrades.slice(
-    (safePage - 1) * PAGE_SIZE,
-    safePage * PAGE_SIZE
+  const pageTrades = useMemo(
+    () => filteredTrades.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE),
+    [filteredTrades, safePage]
   );
-  const selectedTrade =
-    pageTrades.find((trade) => trade.id === selectedId) ||
-    pageTrades[0] ||
-    null;
+  const selectedTrade = useMemo(
+    () => pageTrades.find((trade) => trade.id === selectedId) || pageTrades[0] || null,
+    [pageTrades, selectedId]
+  );
   // Filters and pagination select the focus trade, not the surrounding history.
   const selectedSymbol = selectedTrade && bybitSymbol(selectedTrade.instrument);
   const symbolTrades = useMemo(() => selectedSymbol && snapshot
@@ -471,9 +471,12 @@ export function BitlangTradeWorkspace({
     setPage(pageIndex + 1);
   }, []);
 
-  const selectedHoldingMs = selectedTrade
-    ? Date.parse(selectedTrade.exitTime) - Date.parse(selectedTrade.entryTime)
-    : 0;
+  const selectedHoldingMs = useMemo(
+    () => selectedTrade
+      ? Date.parse(selectedTrade.exitTime) - Date.parse(selectedTrade.entryTime)
+      : 0,
+    [selectedTrade]
+  );
   const effectiveTimeframe =
     autoTimeframe && selectedTrade
       ? suggestReviewTimeframe(
@@ -487,6 +490,36 @@ export function BitlangTradeWorkspace({
     () => filteredTrades.map((trade) => trade.id),
     [filteredTrades]
   );
+  const selectedTagNames = useMemo(
+    () => selectedTrade
+      ? selectedTrade.tagIds
+          .map((id) => tags.find((tag) => tag.id === id)?.name || '')
+          .filter(Boolean)
+      : [],
+    [selectedTrade, tags]
+  );
+
+  const handleSelectTrade = useCallback((tradeId: string) => {
+    setSelectedId(tradeId);
+    setFocusRevision((revision) => revision + 1);
+  }, []);
+
+  const handleToggleOtherTrades = useCallback(
+    () => setShowOtherTrades((current) => !current),
+    []
+  );
+
+  const handleNoteUpdated = useCallback((tradeId: string, note: string) => {
+    setAnnotatedTrades((current) =>
+      current.map((item) =>
+        item.id === tradeId ? { ...item, note } : item
+      )
+    );
+  }, []);
+
+  const handleTagCreated = useCallback((tag: BitlangTag) => {
+    setTags((current) => [...current, tag]);
+  }, []);
 
   useReviewListKeyboard({
     enabled: Boolean(snapshot) && viewMode === 'chart',
@@ -501,13 +534,13 @@ export function BitlangTradeWorkspace({
     scrollReviewRowIntoView(listRef.current, selectedTrade?.id);
   }, [safePage, selectedTrade?.id]);
 
-  const updateSelected = (next: AnnotatedBitlangTrade) => {
+  const updateSelected = useCallback((next: AnnotatedBitlangTrade) => {
     setAnnotatedTrades((current) =>
       current.map((item) => (item.id === next.id ? next : item))
     );
-  };
+  }, []);
 
-  const handleTagDeleted = (deletedId: number) => {
+  const handleTagDeleted = useCallback((deletedId: number) => {
     setTags((current) => current.filter((tag) => tag.id !== deletedId));
     setAnnotatedTrades((current) =>
       current.map((trade) => ({
@@ -516,7 +549,7 @@ export function BitlangTradeWorkspace({
       }))
     );
     if (tagFilter === String(deletedId)) setTagFilter('all');
-  };
+  }, [tagFilter]);
 
   if (error) {
     return (
@@ -779,77 +812,13 @@ export function BitlangTradeWorkspace({
 
         <div className="bitlang-trade-list" ref={listRef}>
           {pageTrades.map((trade) => (
-            <button
-              type="button"
+            <BitlangTradeListItem
               key={trade.id}
-              data-review-id={trade.id}
-              className={`bitlang-trade-row posrev-trade-row ${
-                trade.id === selectedTrade?.id ? 'active' : ''
-              }`}
-              onClick={() => {
-                setSelectedId(trade.id);
-                setFocusRevision((revision) => revision + 1);
-              }}
-            >
-              <div className="posrev-row-top">
-                <div className="posrev-row-sym">
-                  <strong>{bybitSymbol(trade.instrument)}</strong>
-                  <span
-                    className={`posrev-side-badge ${
-                      trade.direction === '多' ? 'long' : 'short'
-                    }`}
-                  >
-                    {trade.direction}
-                    {` ${formatNumber(trade.leverage, 0)}x`}
-                  </span>
-                </div>
-                <span className="posrev-row-time">
-                  {formatTradeTime(trade.entryTime)}
-                </span>
-              </div>
-              <div className="posrev-row-bottom">
-                <div className="posrev-row-meta">
-                  <span className="posrev-duration" title="持仓时长">
-                    ⏱ {formatHoldingMinutes(trade.holdingMinutes)}
-                  </span>
-                  {trade.tagIds.length > 0 && (
-                    <div className="posrev-tag-pills">
-                      {trade.tagIds.slice(0, 2).map((tagId) => {
-                        const tag = tags.find((entry) => entry.id === tagId);
-                        if (!tag) return null;
-                        return (
-                          <span
-                            key={tag.id}
-                            className="posrev-tag-pill"
-                            style={{ borderColor: tag.color, color: tag.color }}
-                          >
-                            {tag.name}
-                          </span>
-                        );
-                      })}
-                      {trade.tagIds.length > 2 && (
-                        <span className="posrev-tag-pill-more">
-                          +{trade.tagIds.length - 2}
-                        </span>
-                      )}
-                    </div>
-                  )}
-                </div>
-                <div className="posrev-row-pnl">
-                  <strong className={trade.profit >= 0 ? 'profit' : 'loss'}>
-                    {trade.profit >= 0 ? '+' : ''}
-                    {formatNumber(trade.profit)}
-                  </strong>
-                  <span
-                    className={`posrev-roi ${
-                      trade.returnRate >= 0 ? 'profit' : 'loss'
-                    }`}
-                  >
-                    {formatPercent(trade.returnRate)}
-                  </span>
-                </div>
-              </div>
-            </button>
+              trade={trade}
+              isActive={trade.id === selectedTrade?.id}
+              tags={tags}
+              onSelect={handleSelectTrade}
+            />
           ))}
         </div>
 
@@ -870,13 +839,7 @@ export function BitlangTradeWorkspace({
             trades={annotatedTrades}
             tags={tags}
             snapshotEndMs={snapshotEndMs}
-            onNoteUpdated={(tradeId, note) => {
-              setAnnotatedTrades((current) =>
-                current.map((item) =>
-                  item.id === tradeId ? { ...item, note } : item
-                )
-              );
-            }}
+            onNoteUpdated={handleNoteUpdated}
             onNavigateToTrade={openTradeOnChart}
           />
         </section>
@@ -960,12 +923,12 @@ export function BitlangTradeWorkspace({
               </header>
 
               <BitlangTradeChart
-                tagNames={selectedTrade.tagIds.map((id) => tags.find((tag) => tag.id === id)?.name || '').filter(Boolean)}
+                tagNames={selectedTagNames}
                 key={`${selectedTrade.id}:${bybitSymbol(selectedTrade.instrument)}:${effectiveTimeframe}`}
                 trade={selectedTrade}
                 symbolTrades={symbolTrades}
                 showOtherTrades={showOtherTrades}
-                onToggleOtherTrades={() => setShowOtherTrades(current => !current)}
+                onToggleOtherTrades={handleToggleOtherTrades}
                 timeframe={effectiveTimeframe}
                 themeMode={themeMode}
                 focusRevision={focusRevision}
@@ -995,9 +958,7 @@ export function BitlangTradeWorkspace({
                       trade={selectedTrade}
                       tags={tags}
                       onChange={updateSelected}
-                      onTagsCreated={(tag) =>
-                        setTags((current) => [...current, tag])
-                      }
+                      onTagsCreated={handleTagCreated}
                       onTagDeleted={handleTagDeleted}
                     />
                   </div>

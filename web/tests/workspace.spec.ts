@@ -598,7 +598,10 @@ test('Exness edge retry restores the original partial window without reloading t
   await page.mouse.up();
   await expect(warning).toContainText('Exness行情连接中断');
   const initialTradeRequests = tradeRequests;
-  await warning.getByRole('button', { name: '重试' }).click();
+  const retryButton = warning.getByRole('button', { name: '重试' });
+  await expect(retryButton).toHaveCSS('cursor', 'pointer');
+  await expect(retryButton).toHaveCSS('border-radius', '6px');
+  await retryButton.click();
   await expect(warning).toHaveCount(0);
   expect(earlierWindows.find((request) => request.retry)).toEqual({
     before: earlierWindows[0].before, retry: true,

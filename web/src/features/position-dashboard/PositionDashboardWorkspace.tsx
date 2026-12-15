@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useState } from 'react';
 import {
   syncBitgetPositions,
   type PositionTag,
@@ -70,7 +70,7 @@ interface Props {
   onNavigateToPosition?: (positionId: string) => void;
 }
 
-export function PositionDashboardWorkspace({
+export const PositionDashboardWorkspace = memo(function PositionDashboardWorkspace({
   positions,
   tags,
   configured,
@@ -333,4 +333,4 @@ export function PositionDashboardWorkspace({
       }
     />
   );
-}
+});

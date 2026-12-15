@@ -277,3 +277,58 @@ CREATE INDEX IF NOT EXISTS idx_bitlang_trade_drawings_scope
 CREATE INDEX IF NOT EXISTS idx_exchange_positions_entry
     ON exchange_positions (entry_time_ms DESC);
 """ + REVIEW_SESSIONS_SCHEMA_SQL
+
+WORKSPACE_SCHEMA_VERSION = 3
+
+
+def _column_names(connection, table):
+    return {row[1] for row in connection.execute(f"PRAGMA table_info({table})").fetchall()}
+
+
+def _ensure_column(connection, table, column, definition):
+    if column not in _column_names(connection, table):
+        connection.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
+
+
+def check_workspace_version(connection):
+    """Reject newer databases before changing journal mode or running DDL."""
+    current_version = int(connection.execute("PRAGMA user_version").fetchone()[0])
+    if current_version > WORKSPACE_SCHEMA_VERSION:
+        raise RuntimeError(
+            "数据库版本高于当前程序支持的版本，请升级程序或使用已备份的数据库。"
+        )
+    return current_version
+
+
+def migrate_workspace_schema(connection, global_drawing_scope):
+    """Bring an existing workspace database up to the current schema version.
+
+    Column checks stay idempotent because a partially restored/backed-up
+    database can be missing a column even when ``user_version`` is current.
+    ``user_version`` tracks data migrations that must run only once.
+    """
+    current_version = check_workspace_version(connection)
+    # Legacy CFD ranges may contain bars captured before close. Keep the
+    # candles, but verify requested windows before trusting coverage.
+    _ensure_column(connection, "cfd_cache_ranges", "cache_version", "INTEGER NOT NULL DEFAULT 0")
+    _ensure_column(connection, "position_fills", "order_id", "TEXT")
+    _ensure_column(connection, "exchange_positions", "contract_size", "REAL")
+
+    drawing_columns = _column_names(connection, "chart_drawings")
+    expected_columns = {
+        "id", "video_id", "symbol", "interval", "tool_type",
+        "tool_json", "created_at", "updated_at",
+    }
+    if drawing_columns != expected_columns:
+        raise RuntimeError(
+            "chart_drawings 表结构与当前版本不兼容。为避免丢失画图数据，"
+            "服务不会自动删表；请先备份数据库并执行显式迁移。"
+        )
+    if current_version < WORKSPACE_SCHEMA_VERSION:
+        connection.execute(
+            "UPDATE chart_drawings SET video_id = ? WHERE video_id <> ?",
+            (global_drawing_scope, global_drawing_scope),
+        )
+        # PRAGMA does not accept bound parameters; the value is a constant.
+        connection.execute(f"PRAGMA user_version = {WORKSPACE_SCHEMA_VERSION}")
+    return current_version

@@ -4,6 +4,7 @@ import threading
 import time
 
 from exness_market_provider import INTERVAL_MS, PAGE_LIMIT, market_scope
+from range_cache import missing_ranges_from_coverage
 
 
 class ExnessReplayData:
@@ -33,14 +34,11 @@ class ExnessReplayData:
                 """SELECT start_timestamp, end_timestamp FROM exness_market_cache_ranges
                    WHERE scope=? AND symbol=? AND interval=? AND end_timestamp>=? AND start_timestamp<=?
                    ORDER BY start_timestamp""", (scope, symbol, interval, start, end)).fetchall()
-        cursor, missing = start, []
-        for row in ranges:
-            if row["start_timestamp"] > cursor:
-                missing.append((cursor, min(end, row["start_timestamp"] - 1)))
-            cursor = max(cursor, row["end_timestamp"] + 1)
-        if cursor <= end:
-            missing.append((cursor, end))
-        return missing
+        return missing_ranges_from_coverage(
+            ((row["start_timestamp"], row["end_timestamp"]) for row in ranges),
+            start,
+            end,
+        )
 
     def _store(self, scope, symbol, interval, start, end, rows):
         with self.database_lock, self.database() as connection:

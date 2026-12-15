@@ -242,6 +242,10 @@ export function ChartWorkspace({
   ]);
 
   const [hoveredCandle, setHoveredCandle] = useState<Candlestick | null>(null);
+  // Read the latest hovered bar from event handlers without making the copy /
+  // export callbacks (and the memoized chart toolbar) change on every move.
+  const hoveredCandleRef = useRef<Candlestick | null>(null);
+  hoveredCandleRef.current = hoveredCandle;
   const [copyingChart, setCopyingChart] = useState(false);
   const [exportingChart, setExportingChart] = useState(false);
   const chartAreaRef = useRef<HTMLDivElement | null>(null);
@@ -605,7 +609,7 @@ export function ChartWorkspace({
   }, [activeSymbol, activeTimeframe, replayDataContextKey]);
 
   // Replay Actions
-  const handleStartReplay = (symbol: string, startTimeMs: number, timeframe = activeTimeframe, session?: UsDayReplay) => {
+  const handleStartReplay = useCallback((symbol: string, startTimeMs: number, timeframe = activeTimeframe, session?: UsDayReplay) => {
     onClearTradeSetup?.();
     if (onBeginArchive) {
       void onBeginArchive({
@@ -632,7 +636,16 @@ export function ChartWorkspace({
       speed: 1,
       ...(session ? { daySession: session } : {}),
     });
-  };
+  }, [activeTimeframe, archiveState, onBeginArchive, onClearTradeSetup]);
+
+  const handleBeginRandomReplay = useCallback(() => {
+    setReplayState((current) => current.status === 'idle' ? current : { ...current, status: 'paused' });
+  }, []);
+
+  const handleStartDayReplay = useCallback((symbol: string, session: UsDayReplay) => {
+    handleStartReplay(symbol, session.fromMs,
+      US_DAY_TIMEFRAMES.includes(activeTimeframe) ? activeTimeframe : '1', session);
+  }, [activeTimeframe, handleStartReplay]);
 
   const handleStartReplayFromCurrentPosition = useCallback(() => {
     if (archiveBusy || loading || candles.length === 0) return;
@@ -676,7 +689,7 @@ export function ChartWorkspace({
     });
   }, [activeSymbol, activeTimeframe, candles, chartFocusTimeMs, loading, archiveState, onBeginArchive, archiveBusy]);
 
-  const handleStopReplay = () => {
+  const handleStopReplay = useCallback(() => {
     onClearTradeSetup?.();
     const lastReplayTimeMs =
       replayState.status === 'idle'
@@ -693,7 +706,7 @@ export function ChartWorkspace({
     }
     setChartFocusTimeMs(null);
     setReplayState({ status: 'idle' });
-  };
+  }, [activeTimeframe, onClearTradeSetup, replayState, scheduleStoredReviewLocation]);
 
   const handleDoubleClickTime = useCallback(
     (timestampMs: number) => {
@@ -953,11 +966,11 @@ export function ChartWorkspace({
     (!setupEntryMarker || setupEntryMarker.inGap)
     ? `入场时间暂无对应的 ${isCfd ? 'Gate CFD' : 'Bybit'} K 线，交易计划中的价位仍可查看。`
     : null;
-  const handleLocateSetupEntry = () => {
+  const handleLocateSetupEntry = useCallback(() => {
     if (!setupEntryMarker) return;
     setChartFocusTimeMs(setupEntryMarker.timestampMs);
     setFocusRevision((current) => current + 1);
-  };
+  }, [setupEntryMarker]);
   const dayPriceRange = useMemo(() => {
     if (!daySession) return undefined;
     let minValue = Infinity;
@@ -987,7 +1000,7 @@ export function ChartWorkspace({
       return;
     }
     const chartTimeMs =
-      hoveredCandle?.timestampMs ??
+      hoveredCandleRef.current?.timestampMs ??
       lastPositionTimeMsRef.current ??
       visibleCandles[visibleCandles.length - 1]?.timestampMs;
     setCopyingChart(true);
@@ -1007,10 +1020,10 @@ export function ChartWorkspace({
     } finally {
       setCopyingChart(false);
     }
-  }, [activeSymbol, activeTimeframe, copyingChart, hoveredCandle, themeMode, visibleCandles, isCfd]);
+  }, [activeSymbol, activeTimeframe, copyingChart, themeMode, visibleCandles, isCfd]);
   const exportChart = useCallback(async () => {
     if (!chartAreaRef.current || exportingChart) return;
-    const chartTimeMs = hoveredCandle?.timestampMs ?? lastPositionTimeMsRef.current ??
+    const chartTimeMs = hoveredCandleRef.current?.timestampMs ?? lastPositionTimeMsRef.current ??
       visibleCandles[visibleCandles.length - 1]?.timestampMs;
     setExportingChart(true);
     try {
@@ -1032,7 +1045,38 @@ export function ChartWorkspace({
     } finally {
       setExportingChart(false);
     }
-  }, [activeSymbol, activeTimeframe, exportingChart, hoveredCandle, themeMode, visibleCandles]);
+  }, [activeSymbol, activeTimeframe, exportingChart, themeMode, visibleCandles]);
+  const hasVisibleCandles = visibleCandles.length > 0;
+  // Keep the element identity stable across hover / layout renders so the
+  // memoized ChartCanvas can skip work while only the crosshair readout changes.
+  const chartToolbarActions = useMemo(() => (
+    <>
+      <button
+        type="button"
+        className="ui-btn review-copy-chart"
+        onClick={copyChart}
+        disabled={copyingChart || loading || !hasVisibleCandles}
+        title="复制当前 K 线图到剪贴板"
+      >
+        {copyingChart ? <RefreshCw size={13} className="spin" /> : <Copy size={13} />}
+        <span>{copyingChart ? '复制中' : '复制图表'}</span>
+      </button>
+      {isCfd && <button
+        type="button"
+        className="ui-btn review-copy-chart review-export-chart"
+        onClick={exportChart}
+        disabled={exportingChart || loading || !hasVisibleCandles}
+        title="下载当前 K 线图为 PNG 图片"
+      >
+        {exportingChart ? <RefreshCw size={13} className="spin" /> : <Download size={13} />}
+        <span>{exportingChart ? '导出中' : '导出图片'}</span>
+      </button>}
+    </>
+  ), [copyChart, copyingChart, exportChart, exportingChart, hasVisibleCandles, isCfd, loading]);
+  const chartSessionBands = useMemo(
+    () => (daySession ? [] : sessionBands),
+    [daySession, sessionBands]
+  );
   const cfdPricePrecision = isCfd ? cfdSymbols.find((item) => item.symbol === activeSymbol)?.pricePrecision : undefined;
   const pickerSymbols = useMemo(() => cfdSymbols.some((item) => item.symbol === activeSymbol)
     ? cfdSymbols : [...cfdSymbols, { symbol: activeSymbol, name: activeSymbol, categoryId: -1,
@@ -1115,10 +1159,9 @@ export function ChartWorkspace({
             timeframe={activeTimeframe}
             disabled={loading}
             prefetchEnabled={!loading && !archiveBusy && !previousDay.loading}
-            onBegin={() => setReplayState((current) => current.status === 'idle' ? current : { ...current, status: 'paused' })}
+            onBegin={handleBeginRandomReplay}
             onStart={handleStartReplay}
-            onStartDay={(symbol, session) => handleStartReplay(symbol, session.fromMs,
-              US_DAY_TIMEFRAMES.includes(activeTimeframe) ? activeTimeframe : '1', session)}
+            onStartDay={handleStartDayReplay}
           />
           <FreeReplayPanel
             replayState={replayState}
@@ -1289,28 +1332,7 @@ export function ChartWorkspace({
 
         <ChartCanvas
           key={drawingWorkspace.key}
-          toolbarActions={<>
-            <button
-              type="button"
-              className="ui-btn review-copy-chart"
-              onClick={copyChart}
-              disabled={copyingChart || loading || visibleCandles.length === 0}
-              title="复制当前 K 线图到剪贴板"
-            >
-              {copyingChart ? <RefreshCw size={13} className="spin" /> : <Copy size={13} />}
-              <span>{copyingChart ? '复制中' : '复制图表'}</span>
-            </button>
-            {isCfd && <button
-              type="button"
-              className="ui-btn review-copy-chart review-export-chart"
-              onClick={exportChart}
-              disabled={exportingChart || loading || visibleCandles.length === 0}
-              title="下载当前 K 线图为 PNG 图片"
-            >
-              {exportingChart ? <RefreshCw size={13} className="spin" /> : <Download size={13} />}
-              <span>{exportingChart ? '导出中' : '导出图片'}</span>
-            </button>}
-          </>}
+          toolbarActions={chartToolbarActions}
           candles={visibleCandles}
           pricePrecision={displayedPricePrecision}
           candleCountdownMs={candleCountdownMs}
@@ -1340,7 +1362,7 @@ export function ChartWorkspace({
           referenceDrawings={setupDrawings}
           entryMarker={setupEntryMarker}
           showVolume={!isCfd}
-          sessionBands={daySession ? [] : sessionBands}
+          sessionBands={chartSessionBands}
           showWeekendBands={!daySession && showWeekendBands}
         />
       </div>

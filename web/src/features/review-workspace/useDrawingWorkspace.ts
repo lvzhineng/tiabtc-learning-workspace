@@ -127,8 +127,12 @@ export function useDrawingWorkspace(
     if (waiting) await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
   }, [sessionApi]);
 
-  return { key: drawingWorkspaceKey, ready, drawings, mutate, selectedDrawingId, setSelectedDrawingId,
-    flushDrawingSaves, savingDrawings: drawingSaveCount > 0 };
+  // Keep the workspace object referentially stable so memoized chart panels can
+  // skip re-rendering unless drawings or readiness actually change.
+  return useMemo(() => ({
+    key: drawingWorkspaceKey, ready, drawings, mutate, selectedDrawingId, setSelectedDrawingId,
+    flushDrawingSaves, savingDrawings: drawingSaveCount > 0,
+  }), [drawingWorkspaceKey, ready, drawings, mutate, selectedDrawingId, flushDrawingSaves, drawingSaveCount]);
 }
 
 export type DrawingWorkspace = ReturnType<typeof useDrawingWorkspace>;
