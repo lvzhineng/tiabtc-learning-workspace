@@ -17,8 +17,8 @@
 ## 2. 当前架构
 
 ```text
-start-workspace.cmd
-    └─ start-workspace.ps1
+start-workspace.cmd (Windows) / start-workspace.command (macOS)
+    └─ start-workspace.ps1 / start-workspace.sh
        ├─ React 18 + Vite + TypeScript     http://127.0.0.1:3000
        └─ Python ThreadingHTTPServer API   http://127.0.0.1:8765
           ├─ CCXT / Bybit USDT Perpetual   （K 线主源）
@@ -40,7 +40,7 @@ start-workspace.cmd
 - 学习清单工作副本：`video-catalog.csv`（gitignore；未导入时回退 Tia 示例 CSV）
 - 邀请链接：`config.defaults.json` / `config.local.json` / 环境变量 / 设置页（`app_settings`）（由根目录 CSV 生成；可一键从 YouTube 频道增量刷新）
 - Bit浪浪交割单快照：`web/public/bitlang-trades.json`
-- 一键启动：`start-workspace.cmd`
+- 一键启动：`start-workspace.cmd`（Windows）/ `start-workspace.command`（macOS，内部调用 `start-workspace.sh`）
 - 运行日志与本地密钥材料：`.run/`（已 gitignore；含 `credential-key`）
 
 Python 后端是纯 API 服务。禁止恢复项目目录静态文件服务；数据库、源代码和配置文件不能通过 8765 端口访问。
@@ -198,7 +198,7 @@ Python 后端是纯 API 服务。禁止恢复项目目录静态文件服务；�
 
 | 文件 | 责任 |
 | --- | --- |
-| `start-workspace.ps1` | 检查依赖、启动前后端、打开指定工作台 |
+| `start-workspace.ps1` / `start-workspace.sh` | Windows / macOS：检查依赖、启动前后端、打开指定工作台 |
 | `study_server.py` | API、数据库初始化、行情缓存、画图、模拟交易与仓位复盘持久化 |
 | `workspace_schema.py` | 当前功能所需的 SQLite 建表定义；不新建退役 OI/CVD 表 |
 | `position_fill_assignment.py` | 跨交易所仓位成交归属与聚合 |

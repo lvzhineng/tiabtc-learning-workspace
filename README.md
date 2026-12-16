@@ -61,7 +61,7 @@
 ### 全球市场
 
 - 独立顶部「全球市场」入口（`?tab=cfd`），与加密永续分开；默认黄金 `XAUUSD`、1h。数据来源显示为「Gate CFD」，内部路由、接口和缓存仍使用 `cfd`。
-- 可使用 `powershell -File .\start-workspace.ps1 -Page cfd` 直接打开全球市场。
+- 可使用 `powershell -File .\start-workspace.ps1 -Page cfd`（Windows）或 `./start-workspace.sh --page cfd`（macOS）直接打开全球市场。
 - 从 Gate 公共 `/tradfi/symbols` 与 `/tradfi/symbols/categories` 动态读取金属、指数、外汇、大宗商品和股票及 ETF 类 CFD。品种下拉支持分类、跨分类代码/名称搜索、星标收藏与「自选」；收藏、分类与变体开关在本机记忆。默认隐藏杠杆档位变体，可勾选显示；休市品种仍可复盘。
 - 品种目录缓存一小时，支持手动刷新（最短间隔60秒）。本机目录快照为 `.run/cfd-symbols.json`；离线或请求失败时使用已有目录，初次无快照时回退原有五个常用品种。历史品种继续保留缓存、画线与复盘档案访问。此更新无需数据库结构迁移；回滚代码即可，已有行情和画线不受影响。
 - 使用 Gate 公共 `/tradfi/symbols/{symbol}/klines` 接口，无需账户密钥；支持七个周期，5m 优先原生读取，仅在明确不支持时从1m聚合。
@@ -107,13 +107,15 @@
 
 ## 环境要求
 
-- Windows 10/11
+- Windows 10/11 或 macOS 12+（Intel / Apple Silicon）
 - Python 3.10 或更高版本
 - Node.js 20 LTS（推荐）
 - npm
 - 能够访问 Bybit；仓位复盘还需能访问已配置的 Bitget / Gate。如系统配置了 `HTTP_PROXY` 或 `HTTPS_PROXY`，CCXT 会自动使用
 
 ## 一键启动
+
+### Windows
 
 双击项目根目录中的：
 
@@ -133,6 +135,49 @@ start-workspace.cmd
 再次双击 `start-workspace.cmd` 会重启本项目的 Python 后端，复用正常运行的 Vite 前端。原启动窗口负责重新加载后端，看到新的进程号即表示重启完成。重启时正在处理的请求可能中断，请先等保存和同步完成。
 
 保留最初启动服务的窗口。只想打开页面时可直接运行 `.\start-workspace.ps1 -Page learning`，它会复用版本匹配的后端。需要重启又不打开浏览器时，运行 `.\start-workspace.cmd -NoBrowser`。
+
+### macOS
+
+首次使用先在项目根目录打开「终端」，执行一次：
+
+```bash
+cd /path/to/tiabtc-learning-workspace
+chmod +x start-workspace.command start-workspace.sh
+```
+
+如果是从 GitHub 全新克隆且没有 `tiabtc-review.sqlite`，示例数据库 `data/tiabtc-review-seed.sqlite` 使用 Git LFS；请先执行 `brew install git-lfs && git lfs install`，然后在项目目录运行 `git lfs pull`。
+
+之后可双击 `start-workspace.command`（Finder 会打开终端运行），也可以在终端执行：
+
+```bash
+./start-workspace.sh
+```
+
+macOS 脚本会自动：
+
+1. 检查 Python 3.10+（命令 `python3`）和 Node.js / npm；缺少时按提示安装（推荐 `brew install python node`）。
+2. 在项目根目录创建虚拟环境 `.venv`，并在缺少依赖时执行 `pip install -r requirements.txt`。
+3. 在缺少 `web/node_modules` 时执行 `npm install`。
+4. 启动 Python API 服务与 Vite 前端，并打开默认的顺序学习工作台。
+5. 日志写入 `.run/backend.out.log`、`.run/backend.err.log`、`.run/frontend.out.log`、`.run/frontend.err.log`。
+
+按 `Ctrl+C` 或关闭本次打开的终端窗口会停止本次脚本启动的服务；如果启动时复用了已经运行的服务，不会关闭复用的服务。需要重新加载后端（例如更新代码后）时执行：
+
+```bash
+./start-workspace.sh --restart-backend
+```
+
+### 从 Windows 迁移到 macOS
+
+`git clone` 只包含版本控制中的文件，以下本机数据不会自动带过去。如需保留历史行情、备注、画线和已保存的只读密钥，请先停止 Windows 后端，再手动复制：
+
+- `tiabtc-review.sqlite`（若同目录有 `tiabtc-review.sqlite-wal`、`tiabtc-review.sqlite-shm` 一并复制）
+- `.run/credential-key`（必须与数据库一起复制，否则数据库中已加密的交易所密钥无法解密）
+- `learning-state.json`、`config.local.json`（如有）
+- `video-catalog.csv`、`video-source.json`、`web/public/videos.json`（有自定义学习清单时）
+- `web/public/bitlang-trades.json`、`data/exness/*.csv`、`.run/cfd-symbols.json`（如有）
+
+不要复制 `.venv`、`web/node_modules`、`web/dist`；macOS 启动脚本会自动重新创建 `.venv` 并安装前端依赖。
 
 ### AI 单子展示接口
 
@@ -169,7 +214,7 @@ Google 表格公式中 A–H 列依次为品种、入场时间、方向、入场
 
 ## 指定启动页面
 
-在 PowerShell 中执行：
+Windows 在 PowerShell 中执行：
 
 ```powershell
 .\start-workspace.ps1 -Page learning
@@ -179,10 +224,24 @@ Google 表格公式中 A–H 列依次为品种、入场时间、方向、入场
 .\start-workspace.ps1 -Page dashboard
 ```
 
+macOS 在终端中执行：
+
+```bash
+./start-workspace.sh --page learning
+./start-workspace.sh --page review
+./start-workspace.sh --page bitlang
+./start-workspace.sh --page positions
+./start-workspace.sh --page dashboard
+```
+
 不自动打开浏览器：
 
 ```powershell
 .\start-workspace.ps1 -Page bitlang -NoBrowser
+```
+
+```bash
+./start-workspace.sh --page bitlang --no-browser
 ```
 
 页面地址：
@@ -293,21 +352,27 @@ python scripts/import_bitlang_trades.py "D:\path\trades.xlsx" "web\public\bitlan
 
 ## 手动开发启动
 
-后端：
+Windows 后端（PowerShell）：
 
 ```powershell
 python study_server.py
 ```
 
-前端：
+macOS 后端（终端，使用一键启动创建的虚拟环境）：
 
-```powershell
+```bash
+.venv/bin/python study_server.py
+```
+
+前端（Windows / macOS 通用，在 `web` 目录）：
+
+```bash
 cd web
 npm install
 npm run dev -- --host 127.0.0.1 --port 3000
 ```
 
-正常使用建议优先运行 `start-workspace.cmd`，避免遗漏后端、端口和代理检查。
+正常使用建议优先运行 `start-workspace.cmd`（Windows）或 `start-workspace.command` / `start-workspace.sh`（macOS），避免遗漏后端、端口和代理检查。
 
 ## 连续复盘流程
 
