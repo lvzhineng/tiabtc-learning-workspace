@@ -20,7 +20,6 @@ import {
 } from './position-review-format';
 import {
   positionPnl,
-  venueLabel,
   positionCurrency,
   isCfdPosition,
   type PositionTag,
@@ -131,21 +130,8 @@ export function PositionReviewPanel({
     isLoss?: boolean;
   }> = [
     {
-      label: '交易所',
-      value: venueLabel(position.venue),
-    },
-    {
       label: '方向 / 杠杆',
       value: `${position.side === 'long' ? '多头' : '空头'} · ${formatLeverage(position.leverage)}`,
-    },
-    {
-      label: '持仓模式',
-      value:
-        position.marginMode === 'isolated'
-          ? '逐仓'
-          : position.marginMode === 'cross' || position.marginMode === 'crossed'
-            ? '全仓'
-            : '未知',
     },
     {
       label: '持仓时长',

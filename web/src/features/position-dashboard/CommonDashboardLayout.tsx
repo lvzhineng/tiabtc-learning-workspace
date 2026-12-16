@@ -2,16 +2,11 @@ import { useMemo, type ReactNode } from 'react';
 import {
   Activity,
   Calendar,
-  Clock,
-  Coins,
   Layers,
   MessageSquare,
-  Percent,
   Tags,
-  TrendingDown,
   TrendingUp,
   X,
-  Zap,
 } from 'lucide-react';
 import { EquityCurveChart } from './EquityCurveChart';
 import { TagAnalyticsCard } from './TagAnalyticsCard';
@@ -286,9 +281,6 @@ export function CommonDashboardLayout(props: CommonDashboardLayoutProps) {
         <div className={`posdash-kpi-card hero ${isProfit ? 'profit-glow' : 'loss-glow'}`}>
           <div className="posdash-kpi-header">
             <span className="posdash-kpi-title" title={includesExnessUsd ? EXNESS_USD_STATISTICS_HINT : '按币种分别累计，不将不同币种相加'}>累计盈亏 · 分币种</span>
-            <span className={`posdash-kpi-icon-wrap ${isProfit ? 'profit' : 'loss'}`}>
-              {isProfit ? <TrendingUp size={15} /> : <TrendingDown size={15} />}
-            </span>
           </div>
           <div className="posdash-currency-breakdown" title={includesExnessUsd ? EXNESS_USD_STATISTICS_HINT : undefined}>
             {displayedMoneyGroups.map((group) => (
@@ -303,9 +295,6 @@ export function CommonDashboardLayout(props: CommonDashboardLayoutProps) {
         <div className="posdash-kpi-card">
           <div className="posdash-kpi-header">
             <span className="posdash-kpi-title">胜率</span>
-            <span className="posdash-kpi-icon-wrap neutral">
-              <Percent size={15} />
-            </span>
           </div>
           <div className={`posdash-kpi-value ${kpi.winRate >= 50 ? 'posrev-profit' : 'posrev-loss'}`}>
             {kpi.winRate.toFixed(1)}
@@ -326,9 +315,6 @@ export function CommonDashboardLayout(props: CommonDashboardLayoutProps) {
         <div className="posdash-kpi-card">
           <div className="posdash-kpi-header">
             <span className="posdash-kpi-title">盈亏比 (PF)</span>
-            <span className="posdash-kpi-icon-wrap amber">
-              <Zap size={15} />
-            </span>
           </div>
           <div className="posdash-kpi-value">
             {moneyStats.profitFactor != null ? moneyStats.profitFactor.toFixed(2) : '--'}
@@ -346,9 +332,6 @@ export function CommonDashboardLayout(props: CommonDashboardLayoutProps) {
         <div className="posdash-kpi-card">
           <div className="posdash-kpi-header">
             <span className="posdash-kpi-title">平均持仓</span>
-            <span className="posdash-kpi-icon-wrap blue">
-              <Clock size={15} />
-            </span>
           </div>
           <div className="posdash-kpi-value">{kpi.durationText}</div>
           <div className="posdash-side-ratio-track" aria-hidden="true">
@@ -364,9 +347,6 @@ export function CommonDashboardLayout(props: CommonDashboardLayoutProps) {
         <div className="posdash-kpi-card">
           <div className="posdash-kpi-header">
             <span className="posdash-kpi-title">手续费 / 持仓费用</span>
-            <span className="posdash-kpi-icon-wrap neutral">
-              <Coins size={15} />
-            </span>
           </div>
           <div className="posdash-kpi-value posdash-kpi-value-muted">
             {hasFees ? (-Math.abs(moneyStats.totalFee)).toFixed(2) : '—'}
