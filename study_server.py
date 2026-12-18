@@ -7,6 +7,7 @@ import shutil
 import sqlite3
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import datetime
 from http import HTTPStatus
@@ -49,6 +50,9 @@ from market_cache import (
     trailing_refresh_bar_count,
     trade_candle_window,
 )
+import annotations_store
+import drawing_store
+import storage_admin
 import video_catalog
 import workspace_config
 from workspace_schema import WORKSPACE_TABLES_SQL, check_workspace_version, migrate_workspace_schema
@@ -65,7 +69,8 @@ DEFAULT_DATABASE_FILE = ROOT / "tiabtc-review.sqlite"
 DATABASE_FILE = DEFAULT_DATABASE_FILE
 SEED_DATABASE_FILE = ROOT / "data" / "tiabtc-review-seed.sqlite"
 HOST = "127.0.0.1"
-PORT = 8765
+PORT = int(os.environ.get("TIA_API_PORT", "8765"))
+WEB_PORT = int(os.environ.get("TIA_WEB_PORT", "3000"))
 API_VERSION = 32
 VALID_STATUSES = {"unlearned", "learning", "learned"}
 VALID_SYMBOLS = {"BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "DOGEUSDT", "XRPUSDT"}
@@ -192,6 +197,8 @@ def database():
     connection = sqlite3.connect(DATABASE_FILE, timeout=30)
     connection.row_factory = sqlite3.Row
     connection.execute("PRAGMA busy_timeout=30000")
+    connection.execute("PRAGMA foreign_keys=ON")
+    connection.execute("PRAGMA synchronous=NORMAL")
     try:
         with connection:
             yield connection
@@ -220,7 +227,7 @@ def read_database():
 
 CFD_PROVIDER = GateCfdMarketDataProvider()
 CFD_CATALOG = GateCfdSymbolCatalog(CFD_PROVIDER, RUN_DIR / "cfd-symbols.json")
-CFD_REPLAY = CfdReplayData(database, DATABASE_LOCK, CFD_PROVIDER)
+CFD_REPLAY = CfdReplayData(database, DATABASE_LOCK, CFD_PROVIDER, read_database=read_database)
 
 
 def initialize_database():
@@ -238,6 +245,15 @@ def initialize_database():
             "SELECT DISTINCT symbol FROM cfd_candles UNION SELECT DISTINCT symbol FROM cfd_drawings "
             "UNION SELECT DISTINCT symbol FROM review_sessions WHERE market='cfd'"
         ))
+        proxy_row = connection.execute(
+            "SELECT value FROM app_settings WHERE key = 'http_proxy'"
+        ).fetchone()
+        saved_proxy = proxy_row["value"] if proxy_row is not None else ""
+        try:
+            workspace_config.set_runtime_proxy(saved_proxy)
+            MARKET_DATA_PROVIDER.apply_proxy(saved_proxy)
+        except ValueError:
+            workspace_config.set_runtime_proxy("")
 
 
 def get_offline_mode():
@@ -456,7 +472,7 @@ def save_candles(symbol, interval, start_timestamp, end_timestamp, candles):
 
 
 def list_candles(symbol, interval, start_timestamp, end_timestamp):
-    with database() as connection:
+    with read_database() as connection:
         rows = connection.execute(
             """SELECT timestamp, open, high, low, close, volume
                FROM market_candles
@@ -995,6 +1011,7 @@ REVIEW_SESSIONS = ReviewSessionStore(
     validate_review_market_scope,
     validate_cfd_scope,
     CFD_SYMBOLS.keys(),
+    read_database_factory=read_database,
 )
 
 
@@ -1009,26 +1026,20 @@ def _review_session_path_parts(path):
 
 
 def save_drawing(payload):
-    video_id, symbol, interval, drawing, encoded = validate_drawing(payload)
-    video_id = GLOBAL_DRAWING_SCOPE
-    now = datetime.now().astimezone().isoformat()
-    with DATABASE_LOCK, database() as connection:
-        existing = connection.execute("SELECT created_at FROM chart_drawings WHERE id = ?", (drawing["id"],)).fetchone()
-        created_at = existing["created_at"] if existing else now
-        connection.execute(
-            """INSERT INTO chart_drawings
-               (id, video_id, symbol, interval, tool_type, tool_json, created_at, updated_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-               ON CONFLICT(id) DO UPDATE SET
-                 video_id = excluded.video_id, symbol = excluded.symbol,
-                 interval = excluded.interval, tool_type = excluded.tool_type,
-                 tool_json = excluded.tool_json, updated_at = excluded.updated_at""",
-            (
-                drawing["id"], video_id, symbol, interval,
-                drawing["toolType"], encoded, created_at, now,
-            ),
-        )
-    return {**drawing, "interval": interval}
+    _video_id, symbol, interval, drawing, encoded = validate_drawing(payload)
+    return drawing_store.save_scoped_drawing(
+        database,
+        DATABASE_LOCK,
+        "chart_drawings",
+        (),
+        (),
+        ("id",),
+        ("video_id", "symbol"),
+        (GLOBAL_DRAWING_SCOPE, symbol),
+        drawing,
+        encoded,
+        interval,
+    )
 
 
 def replace_drawings(payload):
@@ -1053,58 +1064,34 @@ def replace_drawings(payload):
             "symbol": symbol,
             "interval": drawing_interval,
         }
-        item_video, item_symbol, item_interval, normalized, encoded = validate_drawing(drawing_payload)
+        _item_video, item_symbol, item_interval, normalized, encoded = validate_drawing(drawing_payload)
         if normalized["id"] in seen_ids:
             raise ValueError("画图 ID 重复")
         seen_ids.add(normalized["id"])
-        validated.append((item_video, item_symbol, item_interval, normalized, encoded))
+        validated.append((item_interval, normalized, encoded, item_symbol))
 
-    now = datetime.now().astimezone().isoformat()
-    with DATABASE_LOCK, database() as connection:
-        created_times = {
-            row["id"]: row["created_at"]
-            for row in connection.execute(
-                "SELECT id, created_at FROM chart_drawings WHERE symbol = ?",
-                (symbol,),
-            ).fetchall()
-        }
-        connection.execute(
-            "DELETE FROM chart_drawings WHERE symbol = ?",
-            (symbol,),
-        )
-        connection.executemany(
-            """INSERT INTO chart_drawings
-               (id, video_id, symbol, interval, tool_type, tool_json, created_at, updated_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
-            [
-                (
-                    drawing["id"], GLOBAL_DRAWING_SCOPE, item_symbol, item_interval,
-                    drawing["toolType"], encoded, created_times.get(drawing["id"], now), now,
-                )
-                for item_video, item_symbol, item_interval, drawing, encoded in validated
-            ],
-        )
-    return [
-        {**normalized, "interval": item_interval}
-        for _item_video, _item_symbol, item_interval, normalized, _encoded in validated
-    ]
+    return drawing_store.replace_scoped_drawings(
+        database,
+        DATABASE_LOCK,
+        "chart_drawings",
+        ("symbol",),
+        (symbol,),
+        ("id", "video_id", "symbol", "interval", "tool_type", "tool_json", "created_at", "updated_at"),
+        lambda item, created_times, now: (
+            item[1]["id"], GLOBAL_DRAWING_SCOPE, item[3], item[0],
+            item[1]["toolType"], item[2], created_times.get(item[1]["id"], now), now,
+        ),
+        validated,
+    )
 
 
 def list_drawings(video_id, symbol, interval):
     validate_review_market_scope(symbol, interval)
     if not video_id or "/" in video_id or len(video_id) > 100:
         raise ValueError("视频 ID 无效")
-    with read_database() as connection:
-        rows = connection.execute(
-            """SELECT interval, tool_json FROM chart_drawings
-               WHERE symbol = ?
-               ORDER BY created_at ASC""",
-            (symbol,),
-        ).fetchall()
-    return [
-        {**json.loads(row["tool_json"]), "interval": row["interval"]}
-        for row in rows
-    ]
+    return drawing_store.list_scoped_drawings(
+        read_database, "chart_drawings", ("symbol",), (symbol,)
+    )
 
 
 
@@ -1325,17 +1312,9 @@ def delete_drawings(query):
     validate_review_market_scope(symbol, interval)
     if not video_id or "/" in video_id or len(video_id) > 100:
         raise ValueError("缺少视频 ID")
-    with DATABASE_LOCK, database() as connection:
-        if drawing_id:
-            connection.execute(
-                "DELETE FROM chart_drawings WHERE id = ? AND symbol = ?",
-                (drawing_id, symbol),
-            )
-            return
-        connection.execute(
-            "DELETE FROM chart_drawings WHERE symbol = ?",
-            (symbol,),
-        )
+    drawing_store.delete_scoped_drawings(
+        database, DATABASE_LOCK, "chart_drawings", ("symbol",), (symbol,), drawing_id
+    )
 
 
 def _validate_position_drawing_scope(venue, position_id, symbol, interval):
@@ -1378,55 +1357,33 @@ def save_position_drawing(payload):
         payload.get("interval"),
     )
     drawing, encoded = _validate_drawing_content(payload)
-    now = datetime.now().astimezone().isoformat()
-    with DATABASE_LOCK, database() as connection:
-        _ensure_position_drawing_scope_exists(connection, venue, position_id, symbol)
-        existing = connection.execute(
-            """SELECT created_at FROM position_drawings
-               WHERE venue = ? AND position_id = ? AND id = ?""",
-            (venue, position_id, drawing["id"]),
-        ).fetchone()
-        created_at = existing["created_at"] if existing else now
-        connection.execute(
-            """INSERT INTO position_drawings
-               (venue, position_id, id, symbol, interval, tool_type, tool_json,
-                created_at, updated_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-               ON CONFLICT(venue, position_id, id) DO UPDATE SET
-                 symbol = excluded.symbol, interval = excluded.interval,
-                 tool_type = excluded.tool_type, tool_json = excluded.tool_json,
-                 updated_at = excluded.updated_at""",
-            (
-                venue,
-                position_id,
-                drawing["id"],
-                symbol,
-                interval,
-                drawing["toolType"],
-                encoded,
-                created_at,
-                now,
-            ),
-        )
-    return {**drawing, "interval": interval}
+    return drawing_store.save_scoped_drawing(
+        database,
+        DATABASE_LOCK,
+        "position_drawings",
+        ("venue", "position_id"),
+        (venue, position_id),
+        ("venue", "position_id", "id"),
+        ("symbol",),
+        (symbol,),
+        drawing,
+        encoded,
+        interval,
+        before_write=lambda conn: _ensure_position_drawing_scope_exists(conn, venue, position_id, symbol),
+    )
 
 
 def list_position_drawings(venue, position_id, symbol, interval):
     venue, position_id, symbol, _interval = _validate_position_drawing_scope(
         venue, position_id, symbol, interval
     )
-    with read_database() as connection:
-        _ensure_position_drawing_scope_exists(connection, venue, position_id, symbol)
-        rows = connection.execute(
-            """SELECT interval, tool_json FROM position_drawings
-               WHERE venue = ? AND position_id = ? AND symbol = ?
-               ORDER BY created_at ASC""",
-            (venue, position_id, symbol),
-        ).fetchall()
-    return [
-        {**json.loads(row["tool_json"]), "interval": row["interval"]}
-        for row in rows
-    ]
+    return drawing_store.list_scoped_drawings(
+        read_database,
+        "position_drawings",
+        ("venue", "position_id", "symbol"),
+        (venue, position_id, symbol),
+        before_read=lambda conn: _ensure_position_drawing_scope_exists(conn, venue, position_id, symbol),
+    )
 
 
 def replace_position_drawings(payload):
@@ -1455,50 +1412,25 @@ def replace_position_drawings(payload):
         seen_ids.add(drawing["id"])
         validated.append((item_interval, drawing, encoded))
 
-    now = datetime.now().astimezone().isoformat()
-    with DATABASE_LOCK, database() as connection:
-        _ensure_position_drawing_scope_exists(connection, venue, position_id, symbol)
-        created_times = {
-            row["id"]: row["created_at"]
-            for row in connection.execute(
-                """SELECT id, created_at FROM position_drawings
-                   WHERE venue = ? AND position_id = ?""",
-                (venue, position_id),
-            ).fetchall()
-        }
-        connection.execute(
-            "DELETE FROM position_drawings WHERE venue = ? AND position_id = ?",
-            (venue, position_id),
-        )
-        connection.executemany(
-            """INSERT INTO position_drawings
-               (venue, position_id, id, symbol, interval, tool_type, tool_json,
-                created_at, updated_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-            [
-                (
-                    venue,
-                    position_id,
-                    drawing["id"],
-                    symbol,
-                    item_interval,
-                    drawing["toolType"],
-                    encoded,
-                    created_times.get(drawing["id"], now),
-                    now,
-                )
-                for item_interval, drawing, encoded in validated
-            ],
-        )
-    return [
-        {**drawing, "interval": item_interval}
-        for item_interval, drawing, _encoded in validated
-    ]
+    return drawing_store.replace_scoped_drawings(
+        database,
+        DATABASE_LOCK,
+        "position_drawings",
+        ("venue", "position_id"),
+        (venue, position_id),
+        ("venue", "position_id", "id", "symbol", "interval", "tool_type", "tool_json", "created_at", "updated_at"),
+        lambda item, created_times, now: (
+            venue, position_id, item[1]["id"], symbol, item[0],
+            item[1]["toolType"], item[2], created_times.get(item[1]["id"], now), now,
+        ),
+        validated,
+        before_write=lambda conn: _ensure_position_drawing_scope_exists(conn, venue, position_id, symbol),
+    )
 
 
 def delete_position_drawings(query):
     drawing_id = str(query.get("id", [""])[0]).strip()
-    venue, position_id, symbol, interval = _validate_position_drawing_scope(
+    venue, position_id, symbol, _interval = _validate_position_drawing_scope(
         query.get("venue", [POSITION_REVIEW_VENUE])[0],
         query.get("positionId", [""])[0],
         query.get("symbol", [""])[0],
@@ -1508,19 +1440,15 @@ def delete_position_drawings(query):
         len(drawing_id) > 100 or drawing_id.startswith(SYSTEM_DRAWING_PREFIX)
     ):
         raise ValueError("画图 ID 无效")
-    with DATABASE_LOCK, database() as connection:
-        _ensure_position_drawing_scope_exists(connection, venue, position_id, symbol)
-        if drawing_id:
-            connection.execute(
-                """DELETE FROM position_drawings
-                   WHERE venue = ? AND position_id = ? AND id = ?""",
-                (venue, position_id, drawing_id),
-            )
-            return
-        connection.execute(
-            "DELETE FROM position_drawings WHERE venue = ? AND position_id = ?",
-            (venue, position_id),
-        )
+    drawing_store.delete_scoped_drawings(
+        database,
+        DATABASE_LOCK,
+        "position_drawings",
+        ("venue", "position_id"),
+        (venue, position_id),
+        drawing_id,
+        before_write=lambda conn: _ensure_position_drawing_scope_exists(conn, venue, position_id, symbol),
+    )
 
 
 def _fernet():
@@ -1546,7 +1474,7 @@ def _decrypt_secret(value):
     try:
         return _fernet().decrypt(str(value).encode("ascii")).decode("utf-8")
     except (InvalidToken, ValueError) as error:
-        raise RuntimeError("本地密钥无法解密，请重新保存 Bitget API") from error
+        raise RuntimeError("本地密钥无法解密，请重新保存对应交易所 API") from error
 
 
 def _app_setting(key, default=None):
@@ -1615,7 +1543,9 @@ def save_exness_connection(payload):
     return get_exness_connection_state(dict(values))
 
 
-EXNESS_REPLAY = ExnessReplayData(database, DATABASE_LOCK, EXNESS_MARKET_PROVIDER, load_exness_credentials)
+EXNESS_REPLAY = ExnessReplayData(
+    database, DATABASE_LOCK, EXNESS_MARKET_PROVIDER, load_exness_credentials, read_database=read_database
+)
 
 
 def bitget_credentials_configured():
@@ -1667,11 +1597,14 @@ def load_bitget_credentials():
     passphrase = values.get("bitget_api_passphrase_enc")
     if not api_key or not secret or not passphrase:
         raise ValueError("尚未配置 Bitget 只读 API")
-    return {
-        "apiKey": _decrypt_secret(api_key),
-        "secret": _decrypt_secret(secret),
-        "password": _decrypt_secret(passphrase),
-    }
+    try:
+        return {
+            "apiKey": _decrypt_secret(api_key),
+            "secret": _decrypt_secret(secret),
+            "password": _decrypt_secret(passphrase),
+        }
+    except RuntimeError as error:
+        raise RuntimeError("本地密钥无法解密，请重新保存 Bitget API") from error
 
 
 def gate_credentials_configured(venue="gate"):
@@ -1714,12 +1647,16 @@ def load_gate_credentials(venue="gate"):
     values = {row["key"]: row["value"] for row in rows}
     api_key = values.get(f"{venue}_api_key_enc")
     secret = values.get(f"{venue}_api_secret_enc")
+    venue_label = "Gate CFD" if venue == "gate-cfd" else "Gate"
     if not api_key or not secret:
-        raise ValueError("尚未配置 Gate 只读 API")
-    return {
-        "apiKey": _decrypt_secret(api_key),
-        "secret": _decrypt_secret(secret),
-    }
+        raise ValueError(f"尚未配置 {venue_label} 只读 API")
+    try:
+        return {
+            "apiKey": _decrypt_secret(api_key),
+            "secret": _decrypt_secret(secret),
+        }
+    except RuntimeError as error:
+        raise RuntimeError(f"本地密钥无法解密，请重新保存 {venue_label} API") from error
 
 
 def save_position_review_credentials(payload):
@@ -1801,10 +1738,22 @@ def _upsert_exchange_position(connection, position, synced_at):
     )
 
 
-EXNESS_IMPORTER = ExnessImporter(ROOT / "data" / "exness", database, DATABASE_LOCK, _upsert_exchange_position,
-                                 enabled=lambda: not get_exness_connection_state()["configured"])
-EXNESS_POSITION_SYNC = ExnessPositionSync(database, DATABASE_LOCK, EXNESS_MARKET_PROVIDER,
-                                         load_exness_credentials, _upsert_exchange_position)
+EXNESS_IMPORTER = ExnessImporter(
+    ROOT / "data" / "exness",
+    database,
+    DATABASE_LOCK,
+    _upsert_exchange_position,
+    enabled=lambda: not get_exness_connection_state()["configured"],
+    read_database=read_database,
+)
+EXNESS_POSITION_SYNC = ExnessPositionSync(
+    database,
+    DATABASE_LOCK,
+    EXNESS_MARKET_PROVIDER,
+    load_exness_credentials,
+    _upsert_exchange_position,
+    read_database=read_database,
+)
 
 
 def _migrate_open_annotations(connection, closed_position, closed_positions=None):
@@ -1973,11 +1922,16 @@ def _delete_unannotated_stale_open_positions(connection, venue, active_position_
         )
 
 
-def sync_position_review():
+def sync_position_review(payload=None):
+    payload = payload if isinstance(payload, dict) else {}
+    venue = str(payload.get("venue") or "").strip().lower() or None
+    if venue is not None and venue not in {"bitget", "gate", "gate-cfd", "exness"}:
+        raise ValueError("不支持的同步平台")
+    full = bool(payload.get("full", False))
     if not POSITION_SYNC_LOCK.acquire(blocking=False):
         raise SyncInProgressError("仓位同步正在进行，请稍后再试")
     try:
-        return _sync_position_review()
+        return _sync_position_review(venue=venue, full=full)
     finally:
         POSITION_SYNC_LOCK.release()
 
@@ -2012,15 +1966,77 @@ def refresh_learning_videos(payload=None):
         VIDEO_REFRESH_LOCK.release()
 
 
+def _save_state_atomic(state):
+    with STATE_LOCK:
+        _write_state_unlocked(state)
+
+
+def get_storage_summary():
+    return storage_admin.get_storage_summary(DATABASE_FILE, read_database, STATE_FILE)
+
+
+def export_workspace_backup():
+    return storage_admin.export_user_backup(read_database, load_state, CREDENTIAL_KEY_FILE)
+
+
+def _invalidate_all_exchange_providers():
+    for venue in ("bitget", "gate", "gate-cfd"):
+        _invalidate_venue_provider(venue)
+
+
+def restore_workspace_backup(payload):
+    return storage_admin.restore_user_backup(
+        payload,
+        database,
+        DATABASE_LOCK,
+        _encrypt_secret,
+        load_learning_state=load_state,
+        save_learning_state=_save_state_atomic,
+        invalidate_providers=_invalidate_all_exchange_providers,
+    )
+
+
+def _clear_runtime_candle_caches(targets):
+    if "bybit" in targets:
+        MARKET_TRAILING_REFRESH_AT.clear()
+        MARKET_TRAILING_REFRESH_BOUNDARY.clear()
+        MARKET_RANGE_REPAIR_AT.clear()
+    if "cfd" in targets:
+        CFD_REPLAY.live_ranges.clear()
+        CFD_REPLAY.confirmed_breaks.clear()
+    if "exness" in targets:
+        EXNESS_REPLAY.live_fetched_at.clear()
+
+
+def cleanup_workspace_storage(payload):
+    if not isinstance(payload, dict):
+        raise ValueError("清理请求格式无效")
+    targets = payload.get("targets")
+    vacuum = bool(payload.get("vacuum", True))
+    return storage_admin.cleanup_storage_caches(
+        DATABASE_FILE,
+        database,
+        DATABASE_LOCK,
+        targets,
+        vacuum=vacuum,
+        on_cleared=_clear_runtime_candle_caches,
+    )
+
+
 def get_workspace_settings():
     invites = workspace_config.resolve_invite_urls(
         ROOT,
         stored_gate=_app_setting("invite_gate_url", "") or "",
         stored_bitget=_app_setting("invite_bitget_url", "") or "",
     )
+    stored_proxy = (_app_setting("http_proxy", "") or "").strip()
     return {
         "invites": invites,
         "videoSource": video_catalog.describe_catalog_source(ROOT),
+        "proxy": {
+            "url": stored_proxy,
+            "effectiveUrl": workspace_config.effective_proxy_url(),
+        },
     }
 
 
@@ -2034,13 +2050,60 @@ def save_invite_urls(payload):
     return get_workspace_settings()
 
 
-def _fetch_closed_and_fills(fetch_closed, fetch_fills, now_ms):
+def save_proxy_setting(payload):
+    if not isinstance(payload, dict):
+        raise ValueError("代理配置格式无效")
+    proxy_url = workspace_config.normalize_proxy_url(payload.get("url"))
+    _set_app_setting("http_proxy", proxy_url)
+    workspace_config.set_runtime_proxy(proxy_url)
+    MARKET_DATA_PROVIDER.apply_proxy(proxy_url)
+    _invalidate_all_exchange_providers()
+    return get_workspace_settings()
+
+
+def test_proxy_setting(payload=None):
+    payload = payload if isinstance(payload, dict) else {}
+    raw_url = payload.get("url")
+    return workspace_config.test_proxy_connectivity(raw_url if raw_url is not None else None)
+
+
+INCREMENTAL_SYNC_OVERLAP_MS = 48 * 60 * 60 * 1000
+
+
+def _incremental_since_ms(venue, now_ms, max_days=90):
+    raw = _app_setting(f"{venue}_last_synced_at")
+    if not raw:
+        return None
+    try:
+        parsed = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+        last_ms = int(parsed.timestamp() * 1000)
+    except ValueError:
+        return None
+    floor_ms = now_ms - max_days * 24 * 60 * 60 * 1000
+    candidate = max(floor_ms, last_ms - INCREMENTAL_SYNC_OVERLAP_MS)
+    if candidate >= now_ms:
+        return max(floor_ms, now_ms - INCREMENTAL_SYNC_OVERLAP_MS)
+    return candidate
+
+
+def _fetch_closed_and_fills(fetch_closed, fetch_fills, now_ms, since_override_ms=None):
     window_ms = 30 * 24 * 60 * 60 * 1000
+    if since_override_ms is not None and since_override_ms < now_ms:
+        windows = []
+        cursor_end = now_ms
+        while cursor_end > since_override_ms and len(windows) < 3:
+            cursor_start = max(since_override_ms, cursor_end - window_ms)
+            windows.append((cursor_start, cursor_end))
+            cursor_end = cursor_start
+    else:
+        windows = [
+            (now_ms - (index + 1) * window_ms, now_ms - index * window_ms)
+            for index in range(3)
+        ]
+
     closed = []
     seen_ids = set()
-    for index in range(3):
-        until_ms = now_ms - index * window_ms
-        since_ms = until_ms - window_ms
+    for since_ms, until_ms in windows:
         for position in fetch_closed(since_ms, until_ms):
             if position["positionId"] in seen_ids:
                 continue
@@ -2048,15 +2111,15 @@ def _fetch_closed_and_fills(fetch_closed, fetch_fills, now_ms):
             closed.append(position)
     fills = []
     fills_ok = True
+    fills_error = None
     try:
-        for index in range(3):
-            until_ms = now_ms - index * window_ms
-            since_ms = until_ms - window_ms
+        for since_ms, until_ms in windows:
             fills.extend(fetch_fills(since_ms, until_ms))
     except RuntimeError as error:
         fills_ok = False
+        fills_error = str(error)
         print(f"[position-review] 成交明细同步失败，保留已有成交：{error}", flush=True)
-    return closed, fills, fills_ok
+    return closed, fills, fills_ok, fills_error
 
 
 def _persist_venue_sync(connection, venue, closed, opened, fills, fills_ok, synced_at, balance_key, balance_total):
@@ -2082,44 +2145,70 @@ def _persist_venue_sync(connection, venue, closed, opened, fills, fills_ok, sync
     )
 
 
-def _sync_bitget_snapshot(now_ms):
+def _sync_bitget_snapshot(now_ms, since_override_ms=None):
     provider = venue_position_provider("bitget")
-    closed, fills, fills_ok = _fetch_closed_and_fills(
+    closed, fills, fills_ok, fills_error = _fetch_closed_and_fills(
         provider.fetch_closed_positions,
         provider.fetch_fills,
         now_ms,
+        since_override_ms=since_override_ms,
     )
     opened = provider.fetch_open_positions()
     balance = provider.fetch_balance_usdt()
-    return closed, opened, fills, fills_ok, balance
+    return closed, opened, fills, fills_ok, balance, fills_error
 
 
-def _sync_gate_snapshot(now_ms):
+def _sync_gate_snapshot(now_ms, since_override_ms=None):
     provider = venue_position_provider("gate")
-    closed, fills, fills_ok = _fetch_closed_and_fills(
+    closed, fills, fills_ok, fills_error = _fetch_closed_and_fills(
         provider.fetch_closed_positions,
         provider.fetch_fills,
         now_ms,
+        since_override_ms=since_override_ms,
     )
     opened = provider.fetch_open_positions()
     balance = provider.fetch_balance_usdt()
-    return closed, opened, fills, fills_ok, balance
+    return closed, opened, fills, fills_ok, balance, fills_error
 
 
-def _sync_position_review():
+def _sync_position_review(venue=None, full=False):
     bitget_ready = bitget_credentials_configured()
     gate_ready = gate_credentials_configured()
     cfd_ready = gate_credentials_configured("gate-cfd")
     exness_ready = get_exness_connection_state()["configured"]
-    if not bitget_ready and not gate_ready and not cfd_ready and not exness_ready:
-        raise ValueError("尚未配置只读 API")
+    ready_map = {
+        "bitget": bitget_ready,
+        "gate": gate_ready,
+        "gate-cfd": cfd_ready,
+        "exness": exness_ready,
+    }
+    if venue is not None:
+        if not ready_map.get(venue):
+            raise ValueError(f"尚未配置 {venue} 只读 API")
+        target_venues = [venue]
+    else:
+        target_venues = [name for name, ready in ready_map.items() if ready]
+        if not target_venues:
+            raise ValueError("尚未配置只读 API")
+
     now_ms = int(time.time() * 1000)
     snapshots = []
     sync_errors = []
-    if bitget_ready:
-        try:
-            closed, opened, fills, fills_ok, balance = _sync_bitget_snapshot(now_ms)
-            snapshots.append(
+    exness_snapshot = None
+
+    def _run_venue(target):
+        if target == "bitget":
+            since_ms = None if full else _incremental_since_ms("bitget", now_ms, max_days=90)
+            closed, opened, fills, fills_ok, balance, fills_error = _sync_bitget_snapshot(
+                now_ms, since_override_ms=since_ms
+            )
+            warning = (
+                f"Bitget 成交明细同步失败（已保留旧明细）：{fills_error}"
+                if not fills_ok and fills_error
+                else None
+            )
+            return (
+                "snapshot",
                 {
                     "venue": "bitget",
                     "closed": closed,
@@ -2128,15 +2217,21 @@ def _sync_position_review():
                     "fillsOk": fills_ok,
                     "balance": balance,
                     "balanceKey": "bitget_usdt_total",
-                }
+                },
+                warning,
             )
-        except RuntimeError as error:
-            sync_errors.append(f"Bitget: {error}")
-            print(f"[position-review] Bitget 同步失败：{error}", flush=True)
-    if gate_ready:
-        try:
-            closed, opened, fills, fills_ok, balance = _sync_gate_snapshot(now_ms)
-            snapshots.append(
+        if target == "gate":
+            since_ms = None if full else _incremental_since_ms("gate", now_ms, max_days=90)
+            closed, opened, fills, fills_ok, balance, fills_error = _sync_gate_snapshot(
+                now_ms, since_override_ms=since_ms
+            )
+            warning = (
+                f"Gate 成交明细同步失败（已保留旧明细）：{fills_error}"
+                if not fills_ok and fills_error
+                else None
+            )
+            return (
+                "snapshot",
                 {
                     "venue": "gate",
                     "closed": closed,
@@ -2145,30 +2240,72 @@ def _sync_position_review():
                     "fillsOk": fills_ok,
                     "balance": balance,
                     "balanceKey": "gate_usdt_total",
-                }
+                },
+                warning,
             )
-        except RuntimeError as error:
-            sync_errors.append(f"Gate: {error}")
-            print(f"[position-review] Gate 同步失败：{error}", flush=True)
-    if cfd_ready:
-        try:
+        if target == "gate-cfd":
             provider = GateCfdPositionProvider(load_gate_credentials("gate-cfd"))
-            closed = provider.fetch_closed_positions(now_ms)
+            since_ms = None if full else _incremental_since_ms("gate-cfd", now_ms, max_days=30)
+            if since_ms is not None:
+                try:
+                    closed = provider.fetch_closed_positions(now_ms, begin_time_ms=since_ms)
+                except TypeError:
+                    closed = provider.fetch_closed_positions(now_ms)
+            else:
+                closed = provider.fetch_closed_positions(now_ms)
             opened = provider.fetch_open_positions()
             balance = provider.fetch_balance()
-            snapshots.append({
-                "venue": "gate-cfd", "closed": closed, "opened": opened,
-                "fills": [], "fillsOk": False, "balance": balance,
-                "balanceKey": "gate-cfd_usd_total",
-            })
-        except RuntimeError as error:
-            sync_errors.append(f"Gate CFD: {error}")
-    exness_snapshot = None
-    if exness_ready:
+            return (
+                "snapshot",
+                {
+                    "venue": "gate-cfd",
+                    "closed": closed,
+                    "opened": opened,
+                    "fills": [],
+                    "fillsOk": False,
+                    "balance": balance,
+                    "balanceKey": "gate-cfd_usd_total",
+                },
+                None,
+            )
+        return ("exness", EXNESS_POSITION_SYNC.fetch(now_ms), None)
+
+    venue_labels = {
+        "bitget": "Bitget",
+        "gate": "Gate",
+        "gate-cfd": "Gate CFD",
+        "exness": "Exness",
+    }
+
+    if len(target_venues) == 1:
+        only = target_venues[0]
         try:
-            exness_snapshot = EXNESS_POSITION_SYNC.fetch(now_ms)
+            kind, data, warn = _run_venue(only)
+            if warn:
+                sync_errors.append(warn)
+            if kind == "exness":
+                exness_snapshot = data
+            else:
+                snapshots.append(data)
         except (RuntimeError, ValueError) as error:
-            sync_errors.append(f"Exness: {error}")
+            sync_errors.append(f"{venue_labels[only]}: {error}")
+            print(f"[position-review] {venue_labels[only]} 同步失败：{error}", flush=True)
+    else:
+        with ThreadPoolExecutor(max_workers=len(target_venues)) as executor:
+            futures = [(target, executor.submit(_run_venue, target)) for target in target_venues]
+            for target, future in futures:
+                try:
+                    kind, data, warn = future.result()
+                    if warn:
+                        sync_errors.append(warn)
+                    if kind == "exness":
+                        exness_snapshot = data
+                    else:
+                        snapshots.append(data)
+                except (RuntimeError, ValueError) as error:
+                    sync_errors.append(f"{venue_labels[target]}: {error}")
+                    print(f"[position-review] {venue_labels[target]} 同步失败：{error}", flush=True)
+
     if not snapshots and exness_snapshot is None and sync_errors:
         raise RuntimeError("；".join(sync_errors))
     synced_at = datetime.now().astimezone().isoformat()
@@ -2220,10 +2357,7 @@ def _combined_balance(balances):
 
 
 def _read_position_tags(connection):
-    rows = connection.execute(
-        "SELECT id, name, color FROM position_tags ORDER BY name COLLATE NOCASE"
-    ).fetchall()
-    return [{"id": row["id"], "name": row["name"], "color": row["color"]} for row in rows]
+    return annotations_store.read_tags(connection, "position_tags")
 
 
 def list_position_tags():
@@ -2232,42 +2366,20 @@ def list_position_tags():
 
 
 def create_position_tag(name):
-    cleaned = str(name or "").strip()
-    if not cleaned or len(cleaned) > 32:
-        raise ValueError("标签名称为 1–32 个字符")
-    color = TAG_COLORS[sum(ord(char) for char in cleaned) % len(TAG_COLORS)]
-    with DATABASE_LOCK, database() as connection:
-        try:
-            connection.execute(
-                "INSERT INTO position_tags (name, color) VALUES (?, ?)",
-                (cleaned, color),
-            )
-        except sqlite3.IntegrityError as error:
-            raise ValueError("标签已存在") from error
-        row = connection.execute(
-            "SELECT id, name, color FROM position_tags WHERE name = ?",
-            (cleaned,),
-        ).fetchone()
-    return {"id": row["id"], "name": row["name"], "color": row["color"]}
+    return annotations_store.create_tag(database, DATABASE_LOCK, "position_tags", name, TAG_COLORS)
 
 
 def delete_position_tag(tag_id):
-    try:
-        cleaned_id = int(tag_id)
-    except (TypeError, ValueError):
-        raise ValueError("标签 ID 无效")
-    if cleaned_id <= 0:
-        raise ValueError("标签 ID 无效")
-    with DATABASE_LOCK, database() as connection:
-        connection.execute(
-            "DELETE FROM position_tag_map WHERE tag_id = ?",
-            (cleaned_id,),
-        )
-        connection.execute(
-            "DELETE FROM position_tags WHERE id = ?",
-            (cleaned_id,),
-        )
-    return {"ok": True}
+    return annotations_store.delete_tag(database, DATABASE_LOCK, "position_tags", "position_tag_map", tag_id)
+
+
+def _ensure_position_exists(connection, venue, position_id):
+    exists = connection.execute(
+        "SELECT 1 FROM exchange_positions WHERE venue = ? AND position_id = ?",
+        (venue, position_id),
+    ).fetchone()
+    if exists is None:
+        raise ValueError("仓位不存在")
 
 
 def save_position_note(payload):
@@ -2276,73 +2388,32 @@ def save_position_note(payload):
     note = payload.get("note") or ""
     if not position_id or len(position_id) > 80:
         raise ValueError("仓位 ID 无效")
-    if not isinstance(note, str) or len(note) > 20000:
-        raise ValueError("备注过长")
-    updated_at = datetime.now().astimezone().isoformat()
-    with DATABASE_LOCK, database() as connection:
-        exists = connection.execute(
-            "SELECT 1 FROM exchange_positions WHERE venue = ? AND position_id = ?",
-            (venue, position_id),
-        ).fetchone()
-        if exists is None:
-            raise ValueError("仓位不存在")
-        if note.strip():
-            connection.execute(
-                """INSERT INTO position_notes (venue, position_id, note, updated_at)
-                   VALUES (?, ?, ?, ?)
-                   ON CONFLICT(venue, position_id) DO UPDATE SET
-                     note = excluded.note, updated_at = excluded.updated_at""",
-                (venue, position_id, note, updated_at),
-            )
-        else:
-            connection.execute(
-                "DELETE FROM position_notes WHERE venue = ? AND position_id = ?",
-                (venue, position_id),
-            )
-    return {"ok": True, "updatedAt": updated_at}
+    return annotations_store.upsert_or_delete_note(
+        database,
+        DATABASE_LOCK,
+        "position_notes",
+        ("venue", "position_id"),
+        (venue, position_id),
+        note,
+        before_write=lambda conn: _ensure_position_exists(conn, venue, position_id),
+    )
 
 
 def save_position_tag_map(payload):
     venue = str(payload.get("venue") or POSITION_REVIEW_VENUE)
     position_id = str(payload.get("positionId") or "").strip()
-    tag_ids = payload.get("tagIds") or []
     if not position_id:
         raise ValueError("仓位 ID 无效")
-    if not isinstance(tag_ids, list) or len(tag_ids) > 20:
-        raise ValueError("标签数量无效")
-    cleaned_ids = []
-    seen_ids = set()
-    for item in tag_ids:
-        tag_id = int(item)
-        if tag_id <= 0:
-            raise ValueError("标签无效")
-        if tag_id in seen_ids:
-            continue
-        seen_ids.add(tag_id)
-        cleaned_ids.append(tag_id)
-    with DATABASE_LOCK, database() as connection:
-        exists = connection.execute(
-            "SELECT 1 FROM exchange_positions WHERE venue = ? AND position_id = ?",
-            (venue, position_id),
-        ).fetchone()
-        if exists is None:
-            raise ValueError("仓位不存在")
-        connection.execute(
-            "DELETE FROM position_tag_map WHERE venue = ? AND position_id = ?",
-            (venue, position_id),
-        )
-        for tag_id in cleaned_ids:
-            tag_exists = connection.execute(
-                "SELECT 1 FROM position_tags WHERE id = ?",
-                (tag_id,),
-            ).fetchone()
-            if tag_exists is None:
-                raise ValueError("标签不存在")
-            connection.execute(
-                "INSERT INTO position_tag_map (venue, position_id, tag_id) VALUES (?, ?, ?)",
-                (venue, position_id, tag_id),
-            )
-    return {"ok": True, "tagIds": cleaned_ids}
+    return annotations_store.replace_tag_map(
+        database,
+        DATABASE_LOCK,
+        "position_tags",
+        "position_tag_map",
+        ("venue", "position_id"),
+        (venue, position_id),
+        payload.get("tagIds") or [],
+        before_write=lambda conn: _ensure_position_exists(conn, venue, position_id),
+    )
 
 
 def _clean_bitlang_trade_id(value):
@@ -2353,10 +2424,7 @@ def _clean_bitlang_trade_id(value):
 
 
 def _read_bitlang_tags(connection):
-    rows = connection.execute(
-        "SELECT id, name, color FROM bitlang_trade_tags ORDER BY name COLLATE NOCASE"
-    ).fetchall()
-    return [{"id": row["id"], "name": row["name"], "color": row["color"]} for row in rows]
+    return annotations_store.read_tags(connection, "bitlang_trade_tags")
 
 
 def get_bitlang_review_state():
@@ -2378,97 +2446,37 @@ def get_bitlang_review_state():
 def save_bitlang_note(payload):
     trade_id = _clean_bitlang_trade_id(payload.get("tradeId"))
     note = payload.get("note") or ""
-    if not isinstance(note, str) or len(note) > 20000:
-        raise ValueError("备注过长")
-    updated_at = datetime.now().astimezone().isoformat()
-    with DATABASE_LOCK, database() as connection:
-        if note.strip():
-            connection.execute(
-                """INSERT INTO bitlang_trade_notes (trade_id, note, updated_at)
-                   VALUES (?, ?, ?)
-                   ON CONFLICT(trade_id) DO UPDATE SET
-                     note = excluded.note, updated_at = excluded.updated_at""",
-                (trade_id, note, updated_at),
-            )
-        else:
-            connection.execute(
-                "DELETE FROM bitlang_trade_notes WHERE trade_id = ?",
-                (trade_id,),
-            )
-    return {"ok": True, "updatedAt": updated_at}
+    return annotations_store.upsert_or_delete_note(
+        database,
+        DATABASE_LOCK,
+        "bitlang_trade_notes",
+        ("trade_id",),
+        (trade_id,),
+        note,
+    )
 
 
 def create_bitlang_tag(name):
-    cleaned = str(name or "").strip()
-    if not cleaned or len(cleaned) > 32:
-        raise ValueError("标签名称为 1–32 个字符")
-    color = TAG_COLORS[sum(ord(char) for char in cleaned) % len(TAG_COLORS)]
-    with DATABASE_LOCK, database() as connection:
-        try:
-            connection.execute(
-                "INSERT INTO bitlang_trade_tags (name, color) VALUES (?, ?)",
-                (cleaned, color),
-            )
-        except sqlite3.IntegrityError as error:
-            raise ValueError("标签已存在") from error
-        row = connection.execute(
-            "SELECT id, name, color FROM bitlang_trade_tags WHERE name = ?",
-            (cleaned,),
-        ).fetchone()
-    return {"id": row["id"], "name": row["name"], "color": row["color"]}
+    return annotations_store.create_tag(database, DATABASE_LOCK, "bitlang_trade_tags", name, TAG_COLORS)
 
 
 def delete_bitlang_tag(tag_id):
-    try:
-        cleaned_id = int(tag_id)
-    except (TypeError, ValueError):
-        raise ValueError("标签 ID 无效")
-    if cleaned_id <= 0:
-        raise ValueError("标签 ID 无效")
-    with DATABASE_LOCK, database() as connection:
-        connection.execute(
-            "DELETE FROM bitlang_trade_tag_map WHERE tag_id = ?",
-            (cleaned_id,),
-        )
-        connection.execute(
-            "DELETE FROM bitlang_trade_tags WHERE id = ?",
-            (cleaned_id,),
-        )
-    return {"ok": True}
+    return annotations_store.delete_tag(
+        database, DATABASE_LOCK, "bitlang_trade_tags", "bitlang_trade_tag_map", tag_id
+    )
 
 
 def save_bitlang_tag_map(payload):
     trade_id = _clean_bitlang_trade_id(payload.get("tradeId"))
-    tag_ids = payload.get("tagIds") or []
-    if not isinstance(tag_ids, list) or len(tag_ids) > 20:
-        raise ValueError("标签数量无效")
-    cleaned_ids = []
-    seen_ids = set()
-    for item in tag_ids:
-        tag_id = int(item)
-        if tag_id <= 0:
-            raise ValueError("标签无效")
-        if tag_id in seen_ids:
-            continue
-        seen_ids.add(tag_id)
-        cleaned_ids.append(tag_id)
-    with DATABASE_LOCK, database() as connection:
-        connection.execute(
-            "DELETE FROM bitlang_trade_tag_map WHERE trade_id = ?",
-            (trade_id,),
-        )
-        for tag_id in cleaned_ids:
-            tag_exists = connection.execute(
-                "SELECT 1 FROM bitlang_trade_tags WHERE id = ?",
-                (tag_id,),
-            ).fetchone()
-            if tag_exists is None:
-                raise ValueError("标签不存在")
-            connection.execute(
-                "INSERT INTO bitlang_trade_tag_map (trade_id, tag_id) VALUES (?, ?)",
-                (trade_id, tag_id),
-            )
-    return {"ok": True, "tagIds": cleaned_ids}
+    return annotations_store.replace_tag_map(
+        database,
+        DATABASE_LOCK,
+        "bitlang_trade_tags",
+        "bitlang_trade_tag_map",
+        ("trade_id",),
+        (trade_id,),
+        payload.get("tagIds") or [],
+    )
 
 
 def _validate_bitlang_drawing_scope(trade_id, symbol, interval):
@@ -2491,52 +2499,31 @@ def save_bitlang_drawing(payload):
         payload.get("interval"),
     )
     drawing, encoded = _validate_drawing_content(payload)
-    now = datetime.now().astimezone().isoformat()
-    with DATABASE_LOCK, database() as connection:
-        existing = connection.execute(
-            """SELECT created_at FROM bitlang_trade_drawings
-               WHERE trade_id = ? AND id = ?""",
-            (trade_id, drawing["id"]),
-        ).fetchone()
-        created_at = existing["created_at"] if existing else now
-        connection.execute(
-            """INSERT INTO bitlang_trade_drawings
-               (trade_id, id, symbol, interval, tool_type, tool_json,
-                created_at, updated_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-               ON CONFLICT(trade_id, id) DO UPDATE SET
-                 symbol = excluded.symbol, interval = excluded.interval,
-                 tool_type = excluded.tool_type, tool_json = excluded.tool_json,
-                 updated_at = excluded.updated_at""",
-            (
-                trade_id,
-                drawing["id"],
-                symbol,
-                interval,
-                drawing["toolType"],
-                encoded,
-                created_at,
-                now,
-            ),
-        )
-    return {**drawing, "interval": interval}
+    return drawing_store.save_scoped_drawing(
+        database,
+        DATABASE_LOCK,
+        "bitlang_trade_drawings",
+        ("trade_id",),
+        (trade_id,),
+        ("trade_id", "id"),
+        ("symbol",),
+        (symbol,),
+        drawing,
+        encoded,
+        interval,
+    )
 
 
 def list_bitlang_drawings(trade_id, symbol, interval):
     trade_id, symbol, _interval = _validate_bitlang_drawing_scope(
         trade_id, symbol, interval
     )
-    with read_database() as connection:
-        rows = connection.execute(
-            """SELECT interval, tool_json FROM bitlang_trade_drawings
-               WHERE trade_id = ? AND symbol = ?
-               ORDER BY created_at ASC""",
-            (trade_id, symbol),
-        ).fetchall()
-    return [
-        {**json.loads(row["tool_json"]), "interval": row["interval"]}
-        for row in rows
-    ]
+    return drawing_store.list_scoped_drawings(
+        read_database,
+        "bitlang_trade_drawings",
+        ("trade_id", "symbol"),
+        (trade_id, symbol),
+    )
 
 
 def replace_bitlang_drawings(payload):
@@ -2564,48 +2551,24 @@ def replace_bitlang_drawings(payload):
         seen_ids.add(drawing["id"])
         validated.append((item_interval, drawing, encoded))
 
-    now = datetime.now().astimezone().isoformat()
-    with DATABASE_LOCK, database() as connection:
-        created_times = {
-            row["id"]: row["created_at"]
-            for row in connection.execute(
-                """SELECT id, created_at FROM bitlang_trade_drawings
-                   WHERE trade_id = ?""",
-                (trade_id,),
-            ).fetchall()
-        }
-        connection.execute(
-            "DELETE FROM bitlang_trade_drawings WHERE trade_id = ?",
-            (trade_id,),
-        )
-        connection.executemany(
-            """INSERT INTO bitlang_trade_drawings
-               (trade_id, id, symbol, interval, tool_type, tool_json,
-                created_at, updated_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
-            [
-                (
-                    trade_id,
-                    drawing["id"],
-                    symbol,
-                    item_interval,
-                    drawing["toolType"],
-                    encoded,
-                    created_times.get(drawing["id"], now),
-                    now,
-                )
-                for item_interval, drawing, encoded in validated
-            ],
-        )
-    return [
-        {**drawing, "interval": item_interval}
-        for item_interval, drawing, _encoded in validated
-    ]
+    return drawing_store.replace_scoped_drawings(
+        database,
+        DATABASE_LOCK,
+        "bitlang_trade_drawings",
+        ("trade_id",),
+        (trade_id,),
+        ("trade_id", "id", "symbol", "interval", "tool_type", "tool_json", "created_at", "updated_at"),
+        lambda item, created_times, now: (
+            trade_id, item[1]["id"], symbol, item[0],
+            item[1]["toolType"], item[2], created_times.get(item[1]["id"], now), now,
+        ),
+        validated,
+    )
 
 
 def delete_bitlang_drawings(query):
     drawing_id = str(query.get("id", [""])[0]).strip()
-    trade_id, symbol, interval = _validate_bitlang_drawing_scope(
+    trade_id, _symbol, _interval = _validate_bitlang_drawing_scope(
         query.get("tradeId", [""])[0],
         query.get("symbol", [""])[0],
         query.get("interval", [""])[0],
@@ -2614,18 +2577,9 @@ def delete_bitlang_drawings(query):
         len(drawing_id) > 100 or drawing_id.startswith(SYSTEM_DRAWING_PREFIX)
     ):
         raise ValueError("画图 ID 无效")
-    with DATABASE_LOCK, database() as connection:
-        if drawing_id:
-            connection.execute(
-                """DELETE FROM bitlang_trade_drawings
-                   WHERE trade_id = ? AND id = ?""",
-                (trade_id, drawing_id),
-            )
-            return
-        connection.execute(
-            "DELETE FROM bitlang_trade_drawings WHERE trade_id = ?",
-            (trade_id,),
-        )
+    drawing_store.delete_scoped_drawings(
+        database, DATABASE_LOCK, "bitlang_trade_drawings", ("trade_id",), (trade_id,), drawing_id
+    )
 
 
 def _read_position_review(connection):
@@ -2714,6 +2668,12 @@ def get_position_review_state():
             settings.get("gate-cfd_last_synced_at"),
             settings.get("exness_last_synced_at") if exness_balance_matches else None,
         ),
+        "syncedAtByVenue": {
+            "bitget": settings.get("bitget_last_synced_at"),
+            "gate": settings.get("gate_last_synced_at"),
+            "gate-cfd": settings.get("gate-cfd_last_synced_at"),
+            "exness": settings.get("exness_last_synced_at") if exness_balance_matches else None,
+        },
         "balance": combined,
         "balances": {
             "bitget": {"total": bitget_total} if bitget_total is not None else None,
@@ -2841,7 +2801,7 @@ def save_venue_candles(venue, symbol, interval, start_timestamp, end_timestamp, 
 
 
 def list_venue_candles(venue, symbol, interval, start_timestamp, end_timestamp):
-    with database() as connection:
+    with read_database() as connection:
         rows = connection.execute(
             """SELECT timestamp, open, high, low, close, volume
                FROM venue_market_candles
@@ -3258,9 +3218,13 @@ class StudyHandler(BaseHTTPRequestHandler):
         query = parse_qs(parsed.query)
         if parsed.path == "/api/performance":
             return self.send_json(HTTPStatus.OK, performance_snapshot())
+        if parsed.path == "/api/storage/summary":
+            return self.send_json(HTTPStatus.OK, get_storage_summary())
+        if parsed.path == "/api/storage/export":
+            return self.send_json(HTTPStatus.OK, export_workspace_backup())
         if parsed.path == "/":
             self.send_response(HTTPStatus.TEMPORARY_REDIRECT)
-            self.send_header("Location", "http://127.0.0.1:3000/")
+            self.send_header("Location", f"http://127.0.0.1:{WEB_PORT}/")
             self.end_headers()
             return
         if parsed.path == "/api/health":
@@ -3419,7 +3383,7 @@ class StudyHandler(BaseHTTPRequestHandler):
             except RuntimeError as error:
                 return self.send_json(HTTPStatus.BAD_GATEWAY, {"error": str(error)})
         if parsed.path == "/api/position-review/exness-import":
-            return self.send_json(HTTPStatus.OK, EXNESS_IMPORTER.scan(force=query.get("force", [""])[0] == "1"))
+            return self.send_json(HTTPStatus.OK, EXNESS_IMPORTER.scan(force=False))
         if parsed.path == "/api/position-review/exness-connection":
             return self.send_json(HTTPStatus.OK, get_exness_connection_state())
         if parsed.path == "/api/position-review":
@@ -3446,7 +3410,7 @@ class StudyHandler(BaseHTTPRequestHandler):
                     return self.send_json(HTTPStatus.OK, batch)
                 if preferred_venue == "gate-cfd" and ("before" in query or "after" in query):
                     validate_cfd_position_scope(symbol, interval)
-                    with DATABASE_LOCK, database() as connection:
+                    with read_database() as connection:
                         if not connection.execute(
                             "SELECT 1 FROM exchange_positions WHERE venue=? AND chart_symbol=? LIMIT 1", (preferred_venue, symbol)
                         ).fetchone():
@@ -3540,7 +3504,8 @@ class StudyHandler(BaseHTTPRequestHandler):
     def do_POST(self):
         parsed = urlparse(self.path)
         try:
-            payload = self.read_json_body()
+            max_body_bytes = 32 * 1024 * 1024 if parsed.path == "/api/storage/restore" else 4 * 1024 * 1024
+            payload = self.read_json_body(max_bytes=max_body_bytes)
             if parsed.path == "/api/review-sessions":
                 return self.send_json(HTTPStatus.CREATED, REVIEW_SESSIONS.create_session(payload))
             review_session_parts = _review_session_path_parts(parsed.path)
@@ -3569,12 +3534,22 @@ class StudyHandler(BaseHTTPRequestHandler):
                 )
             if parsed.path == "/api/position-review/exness-connection":
                 return self.send_json(HTTPStatus.OK, save_exness_connection(payload))
+            if parsed.path == "/api/position-review/exness-import":
+                return self.send_json(HTTPStatus.OK, EXNESS_IMPORTER.scan(force=True))
             if parsed.path == "/api/position-review/sync":
-                return self.send_json(HTTPStatus.OK, sync_position_review())
+                return self.send_json(HTTPStatus.OK, sync_position_review(payload))
             if parsed.path == "/api/videos/refresh":
                 return self.send_json(HTTPStatus.OK, refresh_learning_videos(payload))
             if parsed.path == "/api/settings/invites":
                 return self.send_json(HTTPStatus.OK, save_invite_urls(payload))
+            if parsed.path == "/api/settings/proxy":
+                return self.send_json(HTTPStatus.OK, save_proxy_setting(payload))
+            if parsed.path == "/api/settings/proxy/test":
+                return self.send_json(HTTPStatus.OK, test_proxy_setting(payload))
+            if parsed.path == "/api/storage/restore":
+                return self.send_json(HTTPStatus.OK, restore_workspace_backup(payload))
+            if parsed.path == "/api/storage/cleanup":
+                return self.send_json(HTTPStatus.OK, cleanup_workspace_storage(payload))
             if parsed.path == "/api/position-review/notes":
                 return self.send_json(HTTPStatus.OK, save_position_note(payload))
             if parsed.path == "/api/position-review/tags":
@@ -3719,8 +3694,10 @@ class StudyHandler(BaseHTTPRequestHandler):
         except ReviewSessionNotFoundError as error:
             return self.send_json(HTTPStatus.NOT_FOUND, {"error": str(error)})
 
-    def read_json_body(self):
+    def read_json_body(self, max_bytes=4 * 1024 * 1024):
         length = int(self.headers.get("Content-Length", "0"))
+        if length < 0 or length > max_bytes:
+            raise ValueError(f"请求体大小超出限制（最大 {max_bytes // (1024 * 1024)} MB）")
         return json.loads(self.rfile.read(length).decode("utf-8")) if length else {}
 
     def send_json(self, status, payload):
@@ -3767,4 +3744,11 @@ if __name__ == "__main__":
         ).start()
     print(f"学习页已启动：http://{HOST}:{PORT}/")
     print("按 Ctrl+C 停止服务。")
-    ThreadingHTTPServer((HOST, PORT), StudyHandler).serve_forever()
+    server = ThreadingHTTPServer((HOST, PORT), StudyHandler)
+    server.daemon_threads = True
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()

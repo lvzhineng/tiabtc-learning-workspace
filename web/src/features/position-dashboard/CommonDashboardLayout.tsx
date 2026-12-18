@@ -1,6 +1,7 @@
 import { useMemo, type ReactNode } from 'react';
 import {
   Activity,
+  BarChart3,
   Calendar,
   Layers,
   MessageSquare,
@@ -8,6 +9,7 @@ import {
   TrendingUp,
   X,
 } from 'lucide-react';
+import { BehaviorAnalyticsCard } from './BehaviorAnalyticsCard';
 import { EquityCurveChart } from './EquityCurveChart';
 import { TagAnalyticsCard } from './TagAnalyticsCard';
 import { SymbolLeaderboardCard } from './SymbolLeaderboardCard';
@@ -314,10 +316,15 @@ export function CommonDashboardLayout(props: CommonDashboardLayoutProps) {
 
         <div className="posdash-kpi-card">
           <div className="posdash-kpi-header">
-            <span className="posdash-kpi-title">盈亏比 (PF)</span>
+            <span className="posdash-kpi-title">盈亏比 (PF) / 赔率</span>
           </div>
           <div className="posdash-kpi-value">
             {moneyStats.profitFactor != null ? moneyStats.profitFactor.toFixed(2) : '--'}
+            {moneyStats.payoffRatio != null ? (
+              <span className="posdash-currency-unit" title={`均盈 +${moneyStats.avgWin.toFixed(2)} / 均亏 -${moneyStats.avgLoss.toFixed(2)}`}>
+                {' '}· 赔率 {moneyStats.payoffRatio.toFixed(2)}
+              </span>
+            ) : null}
           </div>
           <div className="posdash-kpi-sub">
             <span>
@@ -358,8 +365,55 @@ export function CommonDashboardLayout(props: CommonDashboardLayoutProps) {
               <strong className={moneyStats.totalFunding >= 0 ? 'posrev-profit' : 'posrev-loss'}>
                 {hasFunding ? signed(moneyStats.totalFunding) : '—'} {effectiveMoneyCurrency}
               </strong>
+              {moneyStats.feeDragRatio != null && hasFees ? (
+                <> · 占毛利 {moneyStats.feeDragRatio.toFixed(1)}%</>
+              ) : null}
             </span>
           </div>
+        </div>
+      </section>
+
+      <section className="posdash-risk-strip" aria-label="核心风险极值">
+        <div className="posdash-risk-item">
+          <span>单笔最大盈 / 亏</span>
+          <strong>
+            <em className="posrev-profit">+{moneyStats.maxWin.toFixed(2)}</em>
+            {' / '}
+            <em className="posrev-loss">-{moneyStats.maxLoss.toFixed(2)}</em> {effectiveMoneyCurrency}
+          </strong>
+        </div>
+        <div className="posdash-risk-item">
+          <span>均盈 / 均亏</span>
+          <strong>
+            <em className="posrev-profit">+{moneyStats.avgWin.toFixed(2)}</em>
+            {' / '}
+            <em className="posrev-loss">-{moneyStats.avgLoss.toFixed(2)}</em> {effectiveMoneyCurrency}
+          </strong>
+        </div>
+        <div className="posdash-risk-item">
+          <span>最大连胜 / 连亏</span>
+          <strong>
+            <em className="posrev-profit">{moneyStats.maxWinStreak} 连胜</em>
+            {' / '}
+            <em className="posrev-loss">
+              {moneyStats.maxLossStreak} 连亏
+              {moneyStats.maxConsecutiveLossAmount > 0
+                ? ` (-${moneyStats.maxConsecutiveLossAmount.toFixed(2)} ${effectiveMoneyCurrency})`
+                : ''}
+            </em>
+          </strong>
+        </div>
+        <div className="posdash-risk-item">
+          <span>多空胜率与盈亏</span>
+          <strong>
+            <em className={moneyStats.longPnl >= 0 ? 'posrev-profit' : 'posrev-loss'}>
+              多 {moneyStats.longWinRate.toFixed(0)}% ({signed(moneyStats.longPnl)})
+            </em>
+            {' · '}
+            <em className={moneyStats.shortPnl >= 0 ? 'posrev-profit' : 'posrev-loss'}>
+              空 {moneyStats.shortWinRate.toFixed(0)}% ({signed(moneyStats.shortPnl)})
+            </em>
+          </strong>
         </div>
       </section>
 
@@ -384,7 +438,7 @@ export function CommonDashboardLayout(props: CommonDashboardLayoutProps) {
             extra="近 12 周 · 点击格子筛选日记"
           />
           <TradingCalendarHeatmap
-            currency={currency}
+            currency={effectiveMoneyCurrency}
             positions={calendarPositions}
             selectedDate={selectedCalendarDate}
             onSelectDate={onSelectCalendarDate}
@@ -393,15 +447,25 @@ export function CommonDashboardLayout(props: CommonDashboardLayoutProps) {
         </div>
       </section>
 
+      <section className="posdash-card">
+        <DashboardCardHeader
+          icon={<BarChart3 size={14} />}
+          tone="violet"
+          title="交易行为与归因切片"
+          extra={`${effectiveMoneyCurrency} · 按北京时间开仓切片`}
+        />
+        <BehaviorAnalyticsCard currency={effectiveMoneyCurrency} positions={selectedMoneyPositions} />
+      </section>
+
       <section className="posdash-section-grid posdash-grid-even">
         <div className="posdash-card">
           <DashboardCardHeader
             icon={<Tags size={14} />}
             tone="amber"
             title="策略标签表现"
-            extra="交易数与胜率按全部币种统计"
+            extra="支持按笔数 / 盈亏 / 胜率排序"
           />
-          <TagAnalyticsCard currency={currency} positions={performancePositions} tags={tags as any} />
+          <TagAnalyticsCard currency={effectiveMoneyCurrency} positions={performancePositions} tags={tags as any} />
         </div>
 
         <div className="posdash-card">
@@ -409,9 +473,9 @@ export function CommonDashboardLayout(props: CommonDashboardLayoutProps) {
             icon={<Layers size={14} />}
             tone="green"
             title="交易对贡献榜"
-            extra="按交易数排序；盈亏逐币种显示"
+            extra="支持按笔数 / 盈亏 / 胜率排序"
           />
-          <SymbolLeaderboardCard currency={currency} positions={performancePositions} />
+          <SymbolLeaderboardCard currency={effectiveMoneyCurrency} positions={performancePositions} />
         </div>
       </section>
 

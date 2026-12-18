@@ -280,13 +280,13 @@
 }
 
 .posrev-side-badge.long {
-  background: color-mix(in srgb, #089981 18%, transparent);
-  color: #089981;
+  background: color-mix(in srgb, var(--accent-green) 16%, transparent);
+  color: var(--accent-green);
 }
 
 .posrev-side-badge.short {
-  background: color-mix(in srgb, #f23645 18%, transparent);
-  color: #f23645;
+  background: color-mix(in srgb, var(--accent-red) 16%, transparent);
+  color: var(--accent-red);
 }
 
 .posrev-open-badge {
@@ -304,6 +304,7 @@
   font-size: 11px;
   color: var(--text-muted);
   white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 
 .posrev-group-count {
@@ -1273,4 +1274,158 @@
   margin-top: 6px;
   overflow-wrap: anywhere;
   white-space: normal;
+}
+
+
+/* Compact sidebar filter bar & collapsible filter drawer */
+.posrev-search-clear {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.posrev-search-clear:hover {
+  color: var(--text-primary);
+  background: var(--bg-dark-600);
+}
+
+.posrev-compact-bar {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 6px;
+}
+
+.posrev-compact-bar select {
+  height: 28px;
+  min-width: 0;
+  padding: 0 24px 0 8px;
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-sm);
+  background-color: var(--bg-dark-700);
+  color: var(--text-primary);
+  font-size: 11.5px;
+}
+
+.posrev-filter-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 9px;
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-sm);
+  background: var(--bg-dark-700);
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: border-color 0.15s ease, color 0.15s ease, background 0.15s ease;
+}
+
+.posrev-filter-toggle:hover,
+.posrev-filter-toggle.active {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+  color: var(--accent-blue);
+}
+
+.posrev-filter-badge {
+  font-style: normal;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--accent-solid);
+  color: #fff;
+  font-size: 10px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.posrev-active-pills {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+}
+
+.posrev-active-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 7px;
+  border: 1px solid var(--accent-line);
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent-blue);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.posrev-active-reset {
+  border: 0;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 11px;
+  cursor: pointer;
+  padding: 2px 4px;
+}
+
+.posrev-active-reset:hover {
+  color: var(--text-primary);
+}
+
+.posrev-filter-drawer {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-md);
+  background: var(--bg-dark-900);
+}
+
+.posrev-filter-group {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.posrev-filter-group-label {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--text-muted);
+  letter-spacing: 0.02em;
+}
+
+.posrev-drawer-reset {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 28px;
+  border: 1px dashed var(--border-active);
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.posrev-drawer-reset:hover {
+  border-color: var(--accent-line);
+  color: var(--accent-blue);
 }

@@ -59,12 +59,16 @@ export function TradeJournalStream({
   const [page, setPage] = useState(initialUiState.page);
   const PAGE_SIZE = 20;
 
-  const filtered = positions.filter((p) => {
-    if (onlyWithNotes) {
-      return Boolean(p.note?.trim());
-    }
-    return true;
-  });
+  const filtered = useMemo(
+    () =>
+      positions.filter((p) => {
+        if (onlyWithNotes) {
+          return Boolean(p.note?.trim());
+        }
+        return true;
+      }),
+    [onlyWithNotes, positions]
+  );
 
   useEffect(() => {
     writeLocalUiState(POSITION_JOURNAL_UI_STORAGE_KEY, {

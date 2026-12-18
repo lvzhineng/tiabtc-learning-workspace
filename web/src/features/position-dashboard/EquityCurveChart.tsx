@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { ReviewPosition } from '@/api/position-review-api';
 import { buildEquityCurve } from '@/features/position-review/position-stats';
 import type { ReviewCurrency } from '@/features/position-review/position-review-types';
@@ -83,12 +83,14 @@ function downsamplePathPoints(points: Point[], maxPoints = 1200): Point[] {
   return result;
 }
 
+const SHORT_DATE_FORMATTER = new Intl.DateTimeFormat('zh-CN', {
+  timeZone: 'Asia/Shanghai',
+  month: '2-digit',
+  day: '2-digit',
+});
+
 function formatShortDate(timestampMs: number): string {
-  return new Intl.DateTimeFormat('zh-CN', {
-    timeZone: 'Asia/Shanghai',
-    month: '2-digit',
-    day: '2-digit',
-  }).format(new Date(timestampMs)).replace(/\//g, '-');
+  return SHORT_DATE_FORMATTER.format(new Date(timestampMs)).replace(/\//g, '-');
 }
 
 function formatAxisValue(value: number): string {
@@ -111,6 +113,15 @@ export function EquityCurveChart({ positions, currency = 'USDT' }: Props) {
   const [canvasElement, setCanvasElement] = useState<HTMLDivElement | null>(null);
   const [width, setWidth] = useState(0);
   const [hoveredPoint, setHoveredPoint] = useState<Point | null>(null);
+  const hoverRafRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (hoverRafRef.current !== null) {
+        window.cancelAnimationFrame(hoverRafRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (!canvasElement) return;
@@ -203,15 +214,21 @@ export function EquityCurveChart({ positions, currency = 'USDT' }: Props) {
 
   const handleMouseMove = (event: React.MouseEvent<SVGSVGElement>) => {
     if (!geometry) return;
-    const rect = event.currentTarget.getBoundingClientRect();
-    const mouseX = event.clientX - rect.left;
-    const { points, plotWidth } = geometry;
-    const pointIndex = Math.max(
-      1,
-      Math.min(points.length - 1, Math.round(((mouseX - PAD_LEFT) / plotWidth) * (points.length - 1)))
-    );
-    const nextPoint = points[pointIndex];
-    setHoveredPoint((current) => (current?.index === nextPoint.index ? current : nextPoint));
+    const clientX = event.clientX;
+    const svg = event.currentTarget;
+    if (hoverRafRef.current !== null) return;
+    hoverRafRef.current = window.requestAnimationFrame(() => {
+      hoverRafRef.current = null;
+      const rect = svg.getBoundingClientRect();
+      const mouseX = clientX - rect.left;
+      const { points, plotWidth } = geometry;
+      const pointIndex = Math.max(
+        1,
+        Math.min(points.length - 1, Math.round(((mouseX - PAD_LEFT) / plotWidth) * (points.length - 1)))
+      );
+      const nextPoint = points[pointIndex];
+      setHoveredPoint((current) => (current?.index === nextPoint.index ? current : nextPoint));
+    });
   };
 
   const activePoint =

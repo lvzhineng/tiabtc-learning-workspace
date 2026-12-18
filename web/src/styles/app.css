@@ -17,7 +17,6 @@ body {
   width: 100vw;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
-  text-rendering: optimizeLegibility;
 }
 
 #root {
@@ -155,6 +154,22 @@ textarea::placeholder {
   transition-delay: 0s;
 }
 
+.app-header-dock.is-pinned {
+  height: var(--header-height);
+}
+
+.app-header-dock.is-pinned .app-header-reveal {
+  display: none;
+}
+
+.app-header-dock.is-pinned .app-header {
+  position: relative;
+  transform: none;
+  opacity: 1;
+  pointer-events: auto;
+  transition: none;
+}
+
 .app-title {
   display: flex;
   align-items: center;
@@ -170,11 +185,16 @@ textarea::placeholder {
   width: 28px;
   height: 28px;
   border-radius: 8px;
-  background: linear-gradient(140deg, #6a8dff 0%, var(--accent-blue) 55%, #3554d9 100%);
+  background: linear-gradient(
+    140deg,
+    color-mix(in srgb, var(--accent-blue) 82%, #ffffff) 0%,
+    var(--accent-solid) 60%,
+    color-mix(in srgb, var(--accent-solid) 78%, #041712) 100%
+  );
   color: #fff;
   box-shadow:
-    0 0 0 1px rgba(255, 255, 255, 0.08) inset,
-    0 4px 12px -2px color-mix(in srgb, var(--accent-blue) 55%, transparent);
+    0 0 0 1px rgba(255, 255, 255, 0.12) inset,
+    0 4px 12px -3px color-mix(in srgb, var(--accent-blue) 45%, transparent);
   flex-shrink: 0;
 }
 
@@ -524,16 +544,16 @@ textarea::placeholder {
 }
 
 .ui-btn-primary {
-  background: var(--accent-blue);
-  border-color: var(--accent-blue);
+  background: var(--accent-solid);
+  border-color: var(--accent-solid);
   color: #fff;
-  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.12) inset,
-    0 4px 12px -4px color-mix(in srgb, var(--accent-blue) 60%, transparent);
+  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.1) inset,
+    0 4px 12px -4px color-mix(in srgb, var(--accent-blue) 45%, transparent);
 }
 
 .ui-btn-primary:hover:not(:disabled) {
-  background: var(--accent-blue-hover);
-  border-color: var(--accent-blue-hover);
+  background: var(--accent-solid-hover);
+  border-color: var(--accent-solid-hover);
   color: #fff;
 }
 

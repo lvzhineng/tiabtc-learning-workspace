@@ -40,8 +40,10 @@ class ReviewSessionStore:
         perpetual_scope_validator,
         cfd_scope_validator,
         cfd_symbols,
+        read_database_factory=None,
     ):
         self._database = database_factory
+        self._read_database = read_database_factory or database_factory
         self._lock = lock
         self._drawing_validator = drawing_validator
         self._perpetual_scope_validator = perpetual_scope_validator
@@ -261,7 +263,7 @@ class ReviewSessionStore:
 
     def list_sessions(self, market):
         self._validate_market(market)
-        with self._lock, self._database() as connection:
+        with self._read_database() as connection:
             rows = connection.execute(
                 """SELECT id, title, market, symbol, state_json, drawings_json, created_at, updated_at
                    FROM review_sessions WHERE market = ?
@@ -303,7 +305,7 @@ class ReviewSessionStore:
         return self._detail(row)
 
     def get_session(self, session_id):
-        with self._lock, self._database() as connection:
+        with self._read_database() as connection:
             row = connection.execute(
                 """SELECT id, title, market, symbol, state_json, drawings_json, created_at, updated_at
                    FROM review_sessions WHERE id = ?""",
@@ -346,7 +348,7 @@ class ReviewSessionStore:
         return self._detail(updated)
 
     def list_drawings(self, session_id):
-        with self._lock, self._database() as connection:
+        with self._read_database() as connection:
             row = connection.execute(
                 "SELECT drawings_json FROM review_sessions WHERE id = ?", (session_id,)
             ).fetchone()

@@ -200,8 +200,9 @@ def _make_position(scope, native_id, currency, deals, current=None, entry_anchor
 class ExnessPositionSync:
     """Fetch signed read-only history pages and persist normalized positions."""
 
-    def __init__(self, database, database_lock, provider, load_credentials, upsert_position):
+    def __init__(self, database, database_lock, provider, load_credentials, upsert_position, read_database=None):
         self.database = database
+        self.read_database = read_database or database
         self.database_lock = database_lock
         self.provider = provider
         self.load_credentials = load_credentials
@@ -212,7 +213,7 @@ class ExnessPositionSync:
             data = self.provider._get(base_url, path, credentials)
         except RuntimeError as error:
             message = str(error)
-            if message.startswith("Exness当前未提供该品种的原生历史K线"):
+            if message.startswith(("Exness当前未提供该品种的原生历史K线", "Exness未提供所请求的数据或品种")):
                 raise RuntimeError("Exness交易记录接口暂不可用") from None
             if message.startswith("Exness不接受该行情时间范围或周期"):
                 raise RuntimeError("Exness不接受该历史查询范围或参数") from None
@@ -315,7 +316,7 @@ class ExnessPositionSync:
                 raise RuntimeError("Exness当前仓位响应格式无效")
 
         history_key = f"exness_history_end_{scope}"
-        with self.database_lock, self.database() as connection:
+        with self.read_database() as connection:
             stored = _setting(connection, history_key)
         try:
             progress = json.loads(stored) if stored else {}

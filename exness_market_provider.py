@@ -18,6 +18,8 @@ from urllib.request import HTTPRedirectHandler, Request
 
 import requests
 
+import workspace_config
+
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
@@ -103,9 +105,11 @@ class _SessionOpener:
     def open(self, request, timeout):
         headers = {key.upper() if key.lower().startswith("exn-") else key: value
                    for key, value in request.header_items()}
+        runtime_proxy = workspace_config.get_runtime_proxy()
+        proxies = {"http": runtime_proxy, "https": runtime_proxy} if runtime_proxy else None
         try:
             with self.session.get(request.full_url, headers=headers, timeout=timeout,
-                                  allow_redirects=False, stream=True) as response:
+                                  allow_redirects=False, stream=True, proxies=proxies) as response:
                 def read_bounded(size):
                     result = bytearray()
                     for chunk in response.iter_content(chunk_size=min(size, 65_536)):

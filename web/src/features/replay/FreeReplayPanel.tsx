@@ -1,4 +1,4 @@
-import { memo, useState, useLayoutEffect, useRef } from 'react';
+import { memo, useEffect, useState, useLayoutEffect, useRef } from 'react';
 import type { ReplayState } from './replay-state';
 import { formatDateTimeLocalInput, parseDateTimeInput } from './free-replay-logic';
 import { formatChartTime } from '@/chart/chart-time';
@@ -100,127 +100,108 @@ export const FreeReplayPanel = memo(function FreeReplayPanel({
     onTogglePlay,
   ]);
 
+  useEffect(() => {
+    if (!showModal) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        setShowModal(false);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown, true);
+    return () => window.removeEventListener('keydown', handleKeyDown, true);
+  }, [showModal]);
+
   if (replayState.status === 'idle') {
+    const applyPresetDays = (days: number) => {
+      setStartTimeInput(formatDateTimeLocalInput(Date.now() - days * 86400 * 1000));
+      setStartTimeError(null);
+    };
+
     return (
       <>
         <button
+          type="button"
+          className="free-replay-trigger-btn"
           onClick={() => {
             setStartTimeError(null);
             setShowModal(true);
           }}
-          style={{
-            background: 'var(--bg-dark-700)',
-            color: 'var(--accent-orange)',
-            border: '1px solid var(--accent-orange)',
-            borderRadius: 'var(--radius-sm)',
-            height: 'var(--control-height)',
-            padding: '3px 10px',
-            fontSize: '12px',
-            fontWeight: 600,
-            cursor: 'pointer',
-            display: 'flex',
-            alignItems: 'center',
-            gap: '5px',
-          }}
         >
           <PlayCircle size={14} />
-          <span>自由回放 (Free Replay)</span>
+          <span>自由回放</span>
         </button>
 
         {showModal && (
-          <div className="free-replay-overlay">
+          <div
+            className="free-replay-overlay"
+            role="dialog"
+            aria-modal="true"
+            aria-label="启动自由回放"
+            onClick={() => setShowModal(false)}
+          >
             <div
               className="app-card free-replay-dialog"
-              style={{
-                width: '380px',
-                background: 'var(--bg-dark-800)',
-                border: '1px solid var(--border-color)',
-                borderRadius: 'var(--radius-md)',
-                padding: '20px',
-                color: 'var(--text-primary)',
-              }}
+              onClick={(event) => event.stopPropagation()}
             >
-              <h3 style={{ fontSize: '16px', marginBottom: '12px', display: 'flex', alignItems: 'center', gap: '8px' }}>
+              <h3 className="free-replay-dialog-title">
                 <PlayCircle size={18} color="var(--accent-orange)" />
-                启动自由回放 (Free Replay)
+                启动自由回放
               </h3>
-              <p style={{ fontSize: '13px', color: 'var(--text-secondary)', marginBottom: '16px' }}>
-                选择回放起点时间，系统将隐藏起点之后的全部未来 Candlestick，供您逐步推演。
+              <p className="free-replay-dialog-desc">
+                选择回放起点时间，系统将隐藏起点之后的全部未来 K 线，供您逐步推演。
               </p>
 
-              <div style={{ marginBottom: '16px' }}>
-                <label style={{ display: 'block', fontSize: '12px', color: 'var(--text-muted)', marginBottom: '6px' }}>
-                  Target Symbol
-                </label>
+              <div className="free-replay-field">
+                <label className="free-replay-label">当前品种</label>
                 <input
                   type="text"
+                  className="ui-input free-replay-input"
                   value={activeSymbol}
                   disabled
-                  style={{
-                    width: '100%',
-                    background: 'var(--bg-dark-700)',
-                    color: 'var(--text-primary)',
-                    border: '1px solid var(--border-color)',
-                    borderRadius: 'var(--radius-sm)',
-                    padding: '6px 10px',
-                    fontSize: '13px',
-                  }}
                 />
               </div>
 
-              <div style={{ marginBottom: '20px' }}>
-                <label style={{ display: 'block', fontSize: '12px', color: 'var(--text-muted)', marginBottom: '6px' }}>
-                  回放起点时间 (Start Time)
-                </label>
+              <div className="free-replay-field">
+                <div className="free-replay-label-row">
+                  <label className="free-replay-label">回放起点时间</label>
+                  <div className="free-replay-presets">
+                    <button type="button" onClick={() => applyPresetDays(3)}>3天前</button>
+                    <button type="button" onClick={() => applyPresetDays(7)}>7天前</button>
+                    <button type="button" onClick={() => applyPresetDays(30)}>30天前</button>
+                    <button type="button" onClick={() => applyPresetDays(90)}>90天前</button>
+                  </div>
+                </div>
                 <input
                   ref={startTimeInputRef}
                   type="datetime-local"
+                  className="ui-input free-replay-input free-replay-input-accent"
                   value={startTimeInput}
                   max={formatDateTimeLocalInput(Date.now())}
                   onChange={(e) => {
                     setStartTimeInput(e.target.value);
                     setStartTimeError(null);
                   }}
-                  style={{
-                    width: '100%',
-                    background: 'var(--bg-dark-700)',
-                    color: 'var(--text-primary)',
-                    border: '1px solid var(--accent-blue)',
-                    borderRadius: 'var(--radius-sm)',
-                    padding: '6px 10px',
-                    fontSize: '13px',
-                    outline: 'none',
-                  }}
                 />
                 {startTimeError && (
-                  <div
-                    role="alert"
-                    style={{
-                      marginTop: '7px',
-                      color: 'var(--accent-red)',
-                      fontSize: '12px',
-                    }}
-                  >
+                  <div role="alert" className="free-replay-error">
                     {startTimeError}
                   </div>
                 )}
               </div>
 
-              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px' }}>
+              <div className="free-replay-dialog-actions">
                 <button
+                  type="button"
+                  className="ui-btn"
                   onClick={() => setShowModal(false)}
-                  style={{
-                    background: 'transparent',
-                    color: 'var(--text-secondary)',
-                    border: '1px solid var(--border-color)',
-                    borderRadius: 'var(--radius-sm)',
-                    padding: '6px 12px',
-                    cursor: 'pointer',
-                  }}
                 >
                   取消
                 </button>
                 <button
+                  type="button"
+                  className="ui-btn free-replay-start-btn"
                   onClick={() => {
                     // Read the current DOM value as well as React state. This
                     // closes the small window where a user clears the input
@@ -238,15 +219,6 @@ export const FreeReplayPanel = memo(function FreeReplayPanel({
                     }
                     onStartReplay(activeSymbol, parsedMs);
                     setShowModal(false);
-                  }}
-                  style={{
-                    background: 'var(--accent-orange)',
-                    color: '#fff',
-                    border: 'none',
-                    borderRadius: 'var(--radius-sm)',
-                    padding: '6px 16px',
-                    fontWeight: 600,
-                    cursor: 'pointer',
                   }}
                 >
                   开始回放

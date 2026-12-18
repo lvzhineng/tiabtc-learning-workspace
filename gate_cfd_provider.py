@@ -10,6 +10,8 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
+import workspace_config
+
 
 CFD_SYMBOLS = {
     "XAUUSD": {"symbol": "XAUUSD", "name": "黄金", "quote": "USD"},
@@ -63,7 +65,7 @@ class GateCfdMarketDataProvider:
                 time.sleep(max(0, self.next_request_at - time.monotonic()))
                 self.next_request_at = time.monotonic() + 0.25
                 request = Request(url, headers={"Accept": "application/json", "User-Agent": "TiaBTC-CFD-Replay/1.0"})
-                with urlopen(request, timeout=12) as response:
+                with workspace_config.urlopen_with_proxy(request, timeout=12, default_urlopen=urlopen) as response:
                     encoded = response.read(5_000_001)
             if len(encoded) > 5_000_000:
                 raise ValueError("oversized directory")
@@ -83,7 +85,7 @@ class GateCfdMarketDataProvider:
                     time.sleep(max(0, self.next_request_at - time.monotonic()))
                     self.next_request_at = time.monotonic() + 0.25
                     request = Request(url, headers={"Accept": "application/json", "User-Agent": "TiaBTC-CFD-Replay/1.0"})
-                    with urlopen(request, timeout=12) as response:
+                    with workspace_config.urlopen_with_proxy(request, timeout=12, default_urlopen=urlopen) as response:
                         encoded = response.read(5_000_001)
                     if len(encoded) > 5_000_000:
                         raise RuntimeError("Gate CFD 行情响应过大")

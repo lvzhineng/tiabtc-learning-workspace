@@ -15,6 +15,7 @@ import {
   type PositionReviewState,
   type PositionReviewCredentialInput,
   type PositionTag,
+  type PositionVenue,
   type ReviewPosition,
   positionPnl,
 } from '@/features/position-review/position-review-types';
@@ -42,7 +43,10 @@ export async function fetchPositionReviewState(): Promise<PositionReviewState> {
 }
 
 export function fetchExnessImportStatus(force = false): Promise<NonNullable<PositionReviewState['exnessImport']>> {
-  return requestJson(`/api/position-review/exness-import${force ? '?force=1' : ''}`);
+  if (force) {
+    return requestJson('/api/position-review/exness-import', { method: 'POST', body: '{}' });
+  }
+  return requestJson('/api/position-review/exness-import');
 }
 
 export type VenueCacheAuditIssue = {
@@ -80,10 +84,13 @@ export async function savePositionReviewCredentials(payload: PositionReviewCrede
   });
 }
 
-export async function syncPositionReview(): Promise<PositionReviewState> {
+export async function syncPositionReview(options?: {
+  venue?: PositionVenue;
+  full?: boolean;
+}): Promise<PositionReviewState> {
   return requestJson('/api/position-review/sync', {
     method: 'POST',
-    body: JSON.stringify({}),
+    body: JSON.stringify(options ?? {}),
   });
 }
 

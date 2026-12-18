@@ -20,8 +20,30 @@ const timeframes = { '1': '1m', '5': '5m', '15': '15m', '60': '1h', '240': '4h',
  * volume bars take those same up/down colours instead of the look's neutral
  * grey, keeping the two in step in both themes. */
 const chartThemes: Record<'dark' | 'light', Theme> = {
-  dark: { ...GRAPHITE_DARK_THEME, volumeUp: GRAPHITE_DARK_THEME.candleUp, volumeDown: GRAPHITE_DARK_THEME.candleDown },
-  light: { ...GRAPHITE_LIGHT_THEME, volumeUp: GRAPHITE_LIGHT_THEME.candleUp, volumeDown: GRAPHITE_LIGHT_THEME.candleDown },
+  dark: {
+    ...GRAPHITE_DARK_THEME,
+    background: '#0f1513',
+    grid: 'transparent',
+    axisLine: '#24322d',
+    axisLabel: '#879b91',
+    axisLabelBackground: '#1d2824',
+    text: '#e9f0ec',
+    textSecondary: '#98aba1',
+    volumeUp: GRAPHITE_DARK_THEME.candleUp,
+    volumeDown: GRAPHITE_DARK_THEME.candleDown,
+  },
+  light: {
+    ...GRAPHITE_LIGHT_THEME,
+    background: '#fffdf8',
+    grid: 'transparent',
+    axisLine: '#ddd5c4',
+    axisLabel: '#6f7569',
+    axisLabelBackground: '#efe9dc',
+    text: '#20231e',
+    textSecondary: '#5a6055',
+    volumeUp: GRAPHITE_LIGHT_THEME.candleUp,
+    volumeDown: GRAPHITE_LIGHT_THEME.candleDown,
+  },
 };
 
 export function toBar({ timestampMs, open, high, low, close, volume }: Candlestick): OHLCBar {
@@ -96,11 +118,12 @@ export class ChartView {
       chartTypes: ['candlestick', 'hollowCandle', 'bar', 'line', 'area', 'heikinAshi', 'baseline', 'stepLine'],
       chartOptions: {
         timeZone: 'Asia/Shanghai', numberLocale: 'zh-CN', freePan: true, panLimits: { minVisibleBars: 1 },
+        grid: { visible: false },
         timeFormatter: (ms, { kind }) => kind === 'crosshair'
           ? formatChartTime(ms, this.interval) : formatChartTickTime(ms, this.interval),
         features: {
           trading: false, tradingContextMenu: false, alerts: false, barCountdown: false,
-          crosshairTooltip: false, volume, legend: false, watermark: false, sessionBreaks: false,
+          crosshairTooltip: false, grid: false, volume, legend: false, watermark: false, sessionBreaks: false,
         },
       },
       plugins: [{ kind: 'overlay', plugin: {

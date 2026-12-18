@@ -10,8 +10,10 @@ VENV_PYTHON="$VENV_DIR/bin/python"
 SERVER_PATH="$ROOT_DIR/study_server.py"
 VITE_BIN="$WEB_DIR/node_modules/vite/bin/vite.js"
 
-BACKEND_URL="http://127.0.0.1:8765/api/health"
-FRONTEND_BASE_URL="http://127.0.0.1:3000/"
+API_PORT="${TIA_API_PORT:-8765}"
+WEB_PORT="${TIA_WEB_PORT:-3000}"
+BACKEND_URL="http://127.0.0.1:${API_PORT}/api/health"
+FRONTEND_BASE_URL="http://127.0.0.1:${WEB_PORT}/"
 FRONTEND_ENTRY_NEEDLE='src="/src/main.tsx'
 
 PAGE="learning"
@@ -165,7 +167,7 @@ restart_owned_backend() {
     local cwd
     local owned
     local attempt=1
-    pids="$(listening_pids 8765)"
+    pids="$(listening_pids "$API_PORT")"
     [ -n "$pids" ] || return 0
     for pid in $pids; do
         cmd="$(ps -p "$pid" -o command= 2>/dev/null || true)"
@@ -180,17 +182,17 @@ restart_owned_backend() {
                 ;;
         esac
         if [ "$owned" -ne 1 ]; then
-            fail "8765 端口不属于当前项目（PID $pid），未停止该进程。"
+            fail "${API_PORT} 端口不属于当前项目（PID $pid），未停止该进程。"
         fi
         echo "正在重启本项目的数据服务 (PID $pid)..."
         kill "$pid" 2>/dev/null || true
     done
     while [ "$attempt" -le 50 ]; do
-        [ -z "$(listening_pids 8765)" ] && return 0
+        [ -z "$(listening_pids "$API_PORT")" ] && return 0
         sleep 0.2
         attempt=$((attempt + 1))
     done
-    fail "8765 端口未在预期时间内释放，请手动停止旧的数据服务后重试。"
+    fail "${API_PORT} 端口未在预期时间内释放，请手动停止旧的数据服务后重试。"
 }
 
 mkdir -p "$RUN_DIR"
@@ -203,7 +205,7 @@ if [ ! -x "$VENV_PYTHON" ]; then
 fi
 "$VENV_PYTHON" -m pip --version >/dev/null 2>&1 ||
     fail "现有 .venv 无法使用，请删除项目根目录的 .venv 后重新运行。"
-if ! "$VENV_PYTHON" -c 'import ccxt, cryptography, tzdata; assert tuple(map(int, ccxt.__version__.split(".")[:3])) >= (4, 5, 56)' >/dev/null 2>&1; then
+if ! "$VENV_PYTHON" -c 'import ccxt, cryptography, requests, tzdata; assert tuple(map(int, ccxt.__version__.split(".")[:3])) >= (4, 5, 56)' >/dev/null 2>&1; then
     echo "正在安装或更新后端 Python 依赖..."
     "$VENV_PYTHON" -m pip install -r "$ROOT_DIR/requirements.txt" ||
         fail "后端 Python 依赖安装失败。"
@@ -221,11 +223,11 @@ if [ "$RESTART_BACKEND" -eq 1 ]; then
 fi
 
 if endpoint_matches "$BACKEND_URL" "$EXPECTED_BACKEND_NEEDLE"; then
-    echo "后端已经运行，直接复用 8765 端口。"
+    echo "后端已经运行，直接复用 ${API_PORT} 端口。"
 else
-    pids="$(listening_pids 8765)"
+    pids="$(listening_pids "$API_PORT")"
     if [ -n "$pids" ]; then
-        fail "8765 端口已被其他程序占用（PID: $(echo "$pids" | tr '\n' ' ')），请先关闭后重试。"
+        fail "${API_PORT} 端口已被其他程序占用（PID: $(echo "$pids" | tr '\n' ' ')），请先关闭后重试。"
     fi
     echo "正在启动数据服务..."
     (cd "$ROOT_DIR" && exec "$VENV_PYTHON" "$SERVER_PATH") >"$RUN_DIR/backend.out.log" 2>"$RUN_DIR/backend.err.log" &
@@ -242,14 +244,14 @@ else
 fi
 
 if endpoint_matches "$FRONTEND_BASE_URL" "$FRONTEND_ENTRY_NEEDLE"; then
-    echo "前端已经运行，直接复用 3000 端口。"
+    echo "前端已经运行，直接复用 ${WEB_PORT} 端口。"
 else
-    pids="$(listening_pids 3000)"
+    pids="$(listening_pids "$WEB_PORT")"
     if [ -n "$pids" ]; then
-        fail "3000 端口已被其他程序占用（PID: $(echo "$pids" | tr '\n' ' ')），请先关闭后重试。"
+        fail "${WEB_PORT} 端口已被其他程序占用（PID: $(echo "$pids" | tr '\n' ' ')），请先关闭后重试。"
     fi
     echo "正在启动复盘界面..."
-    (cd "$WEB_DIR" && exec node "$VITE_BIN" --host 127.0.0.1 --port 3000 --strictPort) >"$RUN_DIR/frontend.out.log" 2>"$RUN_DIR/frontend.err.log" &
+    (cd "$WEB_DIR" && exec node "$VITE_BIN" --host 127.0.0.1 --port "$WEB_PORT" --strictPort) >"$RUN_DIR/frontend.out.log" 2>"$RUN_DIR/frontend.err.log" &
     FRONTEND_PID=$!
     if ! wait_for_endpoint "$FRONTEND_BASE_URL" "$FRONTEND_ENTRY_NEEDLE" 30; then
         tail -n 20 "$RUN_DIR/frontend.err.log" >&2 2>/dev/null || true

@@ -13,7 +13,7 @@ export const POSITION_REVIEW_UI_STORAGE_KEY = 'tiabtc-position-review-ui-v1';
 export type ResultFilter = 'all' | 'profit' | 'loss';
 export type StatusFilter = 'all' | 'open' | 'closed';
 export type SideFilter = 'all' | 'long' | 'short';
-export type SortField = 'entryTimeMs' | 'netPnl';
+export type SortField = 'entryTimeMs' | 'netPnl' | 'roi' | 'duration';
 export type DateRangeFilter = 'all' | '1d' | '3d' | '7d' | '30d' | '90d';
 export type VenueFilter = 'all' | PositionVenue;
 
@@ -35,7 +35,9 @@ export type PositionReviewUiState = {
   result: ResultFilter;
   tagFilter: string;
   noNote: boolean;
+  hasNote: boolean;
   noTag: boolean;
+  hasTag: boolean;
   sortField: SortField;
   descending: boolean;
   page: number;
@@ -86,10 +88,14 @@ export function loadPositionReviewUiState(): PositionReviewUiState {
     tagFilter:
       tagFilter === 'all' || /^\d+$/.test(tagFilter) ? tagFilter : 'all',
     noNote: storedBoolean(stored.noNote, false),
+    hasNote: storedBoolean(stored.hasNote, false),
     noTag: storedBoolean(stored.noTag, false),
+    hasTag: storedBoolean(stored.hasTag, false),
     sortField: storedString(stored.sortField, 'entryTimeMs', [
       'entryTimeMs',
       'netPnl',
+      'roi',
+      'duration',
     ]) as SortField,
     descending: storedBoolean(stored.descending, true),
     page: storedInteger(stored.page, 0, 0),

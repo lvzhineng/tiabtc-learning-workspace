@@ -55,10 +55,14 @@ export function BitlangJournalStream({
   const [page, setPage] = useState(initialUiState.page);
   const PAGE_SIZE = 20;
 
-  const filtered = trades.filter((trade) => {
-    if (onlyWithNotes) return Boolean(trade.note?.trim());
-    return true;
-  });
+  const filtered = useMemo(
+    () =>
+      trades.filter((trade) => {
+        if (onlyWithNotes) return Boolean(trade.note?.trim());
+        return true;
+      }),
+    [onlyWithNotes, trades]
+  );
 
   useEffect(() => {
     writeLocalUiState(BITLANG_JOURNAL_UI_STORAGE_KEY, {
@@ -190,6 +194,13 @@ export function BitlangJournalStream({
                     </span>
                   </div>
                 </div>
+
+                {trade.sourceNote?.trim() ? (
+                  <div className="bitlang-journal-source-note">
+                    <span>原始备注：</span>
+                    {trade.sourceNote.trim()}
+                  </div>
+                ) : null}
 
                 {isEditing ? (
                   <div className="posdash-journal-editor">

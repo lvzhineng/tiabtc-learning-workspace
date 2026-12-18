@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import {
   positionPnl,
   type PositionTag,
@@ -6,6 +6,8 @@ import {
 } from '@/api/position-review-api';
 import { positionStatisticsCurrency, type ReviewCurrency } from '@/features/position-review/position-review-types';
 import { Tags } from 'lucide-react';
+
+type TagSort = 'count' | 'pnlDesc' | 'pnlAsc' | 'winRate';
 
 interface Props {
   currency?: ReviewCurrency;
@@ -26,7 +28,8 @@ interface TagStat {
   profitFactorByCurrency: Record<string, number | null>;
 }
 
-export function TagAnalyticsCard({ positions, tags }: Props) {
+export function TagAnalyticsCard({ currency, positions, tags }: Props) {
+  const [sortBy, setSortBy] = useState<TagSort>('count');
   const stats: TagStat[] = useMemo(() => {
     const byTagId = new Map<number, ReviewPosition[]>();
     const untagged: ReviewPosition[] = [];
@@ -94,8 +97,20 @@ export function TagAnalyticsCard({ positions, tags }: Props) {
     if (untagged.length > 0) {
       list.push(toStat('untagged', '未打标仓位', '#64748b', untagged));
     }
-    return list.sort((left, right) => right.count - left.count);
-  }, [positions, tags]);
+    const primaryPnl = (item: TagStat) => {
+      if (currency && item.pnlByCurrency[currency] !== undefined) {
+        return item.pnlByCurrency[currency];
+      }
+      const first = Object.values(item.pnlByCurrency)[0];
+      return first ?? 0;
+    };
+    return list.sort((left, right) => {
+      if (sortBy === 'pnlDesc') return primaryPnl(right) - primaryPnl(left) || right.count - left.count;
+      if (sortBy === 'pnlAsc') return primaryPnl(left) - primaryPnl(right) || right.count - left.count;
+      if (sortBy === 'winRate') return right.winRate - left.winRate || right.count - left.count;
+      return right.count - left.count;
+    });
+  }, [currency, positions, sortBy, tags]);
 
   if (stats.length === 0) {
     return (
@@ -108,6 +123,12 @@ export function TagAnalyticsCard({ positions, tags }: Props) {
 
   return (
     <div className="posdash-tag-list">
+      <div className="posdash-sort-tabs">
+        <button type="button" className={`posdash-sort-tab ${sortBy === 'count' ? 'active' : ''}`} onClick={() => setSortBy('count')}>按笔数</button>
+        <button type="button" className={`posdash-sort-tab ${sortBy === 'pnlDesc' ? 'active' : ''}`} onClick={() => setSortBy('pnlDesc')}>盈利最高</button>
+        <button type="button" className={`posdash-sort-tab ${sortBy === 'pnlAsc' ? 'active' : ''}`} onClick={() => setSortBy('pnlAsc')}>亏损最多</button>
+        <button type="button" className={`posdash-sort-tab ${sortBy === 'winRate' ? 'active' : ''}`} onClick={() => setSortBy('winRate')}>按胜率</button>
+      </div>
       {stats.map((item) => {
         const winPercent = item.winRate;
         const decided = item.winCount + item.lossCount;

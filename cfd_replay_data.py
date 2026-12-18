@@ -15,8 +15,9 @@ LIVE_CACHE_SECONDS = 30
 
 
 class CfdReplayData:
-    def __init__(self, database, database_lock, provider):
+    def __init__(self, database, database_lock, provider, read_database=None):
         self.database = database
+        self.read_database = read_database or database
         self.database_lock = database_lock
         self.provider = provider
         self.locks_guard = threading.Lock()
@@ -30,7 +31,7 @@ class CfdReplayData:
             return self.locks.setdefault((symbol, interval), threading.Lock())
 
     def _rows(self, symbol, interval, start, end, limit=3000):
-        with self.database() as connection:
+        with self.read_database() as connection:
             rows = connection.execute(
                 "SELECT timestamp, open, high, low, close FROM cfd_candles "
                 "WHERE symbol = ? AND interval = ? AND timestamp BETWEEN ? AND ? ORDER BY timestamp LIMIT ?",
@@ -91,7 +92,7 @@ class CfdReplayData:
 
     def _missing(self, symbol, interval, start, end):
         now = time.time()
-        with self.database() as connection:
+        with self.read_database() as connection:
             ranges = connection.execute(
                 "SELECT start_timestamp, end_timestamp FROM cfd_cache_ranges "
                 "WHERE symbol=? AND interval=? AND end_timestamp>=? AND start_timestamp<=? "
@@ -269,7 +270,7 @@ class CfdReplayData:
                 if after is not None:
                     candles = self._rows(symbol, interval, after + 1, end)[:limit]
                 else:
-                    with self.database() as connection:
+                    with self.read_database() as connection:
                         rows = connection.execute(
                             "SELECT timestamp, open, high, low, close FROM cfd_candles "
                             "WHERE symbol=? AND interval=? AND timestamp<=? ORDER BY timestamp DESC LIMIT ?",
@@ -306,7 +307,7 @@ class CfdReplayData:
 
     def list_drawings(self, symbol, interval):
         validate_cfd_scope(symbol, interval)
-        with self.database() as connection:
+        with self.read_database() as connection:
             rows = connection.execute("SELECT interval, tool_json FROM cfd_drawings WHERE symbol=? ORDER BY created_at, id", (symbol,)).fetchall()
         return [{**json.loads(row["tool_json"]), "interval": row["interval"]} for row in rows]
 

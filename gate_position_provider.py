@@ -6,6 +6,7 @@ from urllib.request import getproxies
 
 import ccxt
 
+import workspace_config
 from market_data_provider import CCXT_TIMEFRAMES
 
 
@@ -15,16 +16,7 @@ USDT_CHART_SYMBOL_RE = re.compile(r"^[A-Z0-9]{3,20}USDT$")
 
 
 def https_proxy_url():
-    proxy = (
-        os.environ.get("HTTPS_PROXY")
-        or os.environ.get("https_proxy")
-        or os.environ.get("HTTP_PROXY")
-        or os.environ.get("http_proxy")
-    )
-    if not proxy:
-        system_proxies = getproxies()
-        proxy = system_proxies.get("https") or system_proxies.get("http")
-    return proxy
+    return workspace_config.effective_proxy_url(getproxies) or None
 
 
 def _to_float(value):
@@ -169,7 +161,10 @@ class GateUsdtPositionProvider:
         }
         proxy = https_proxy_url()
         if proxy:
-            config["httpsProxy"] = proxy
+            if str(proxy).lower().startswith(("socks5://", "socks5h://")):
+                config["socksProxy"] = proxy
+            else:
+                config["httpsProxy"] = proxy
         self.exchange = ccxt.gate(config)
         self.request_lock = threading.RLock()
 

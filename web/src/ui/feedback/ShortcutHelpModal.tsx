@@ -17,8 +17,10 @@ const SHORTCUT_GROUPS = [
     ],
   },
   {
-    title: '行情复盘与自由推演',
+    title: '行情复盘与全球市场',
     items: [
+      { key: 'Ctrl + K', desc: '快速搜索并切换合约 / 全球市场品种' },
+      { key: '1 ~ 7', desc: '快速切换 K 线周期（1m 至 1w）' },
       { key: '→', desc: '前进下一根 K 线（未播放时以当前位置开启回放）' },
       { key: '←', desc: '后退上一根 K 线' },
       { key: 'Space', desc: '播放 / 暂停自由回放' },

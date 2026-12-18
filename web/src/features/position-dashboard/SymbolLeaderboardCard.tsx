@@ -1,7 +1,9 @@
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import { positionPnl, type ReviewPosition } from '@/api/position-review-api';
 import { Layers } from 'lucide-react';
 import { positionStatisticsCurrency, type ReviewCurrency } from '@/features/position-review/position-review-types';
+
+type LeaderboardSort = 'count' | 'pnlDesc' | 'pnlAsc' | 'winRate';
 
 interface Props {
   currency?: ReviewCurrency;
@@ -17,7 +19,8 @@ interface SymbolStat {
   pnlByCurrency: Record<string, number>;
 }
 
-export function SymbolLeaderboardCard({ positions }: Props) {
+export function SymbolLeaderboardCard({ currency, positions }: Props) {
+  const [sortBy, setSortBy] = useState<LeaderboardSort>('count');
   const { stats, maxCount } = useMemo(() => {
     const map = new Map<
       string,
@@ -59,12 +62,26 @@ export function SymbolLeaderboardCard({ positions }: Props) {
       });
     }
 
-    // Put the most frequently traded symbols first; monetary amounts use separate currency units.
+    const primaryPnl = (item: SymbolStat) => {
+      if (currency && item.pnlByCurrency[currency] !== undefined) {
+        return item.pnlByCurrency[currency];
+      }
+      const first = Object.values(item.pnlByCurrency)[0];
+      return first ?? 0;
+    };
+
+    const sorted = [...list].sort((a, b) => {
+      if (sortBy === 'pnlDesc') return primaryPnl(b) - primaryPnl(a) || b.count - a.count;
+      if (sortBy === 'pnlAsc') return primaryPnl(a) - primaryPnl(b) || b.count - a.count;
+      if (sortBy === 'winRate') return b.winRate - a.winRate || b.count - a.count;
+      return b.count - a.count;
+    });
+
     return {
-      stats: list.sort((a, b) => b.count - a.count),
+      stats: sorted,
       maxCount: max,
     };
-  }, [positions]);
+  }, [currency, positions, sortBy]);
 
   if (stats.length === 0) {
     return (
@@ -84,6 +101,12 @@ export function SymbolLeaderboardCard({ positions }: Props) {
 
   return (
     <div className="posdash-symbol-list">
+      <div className="posdash-sort-tabs">
+        <button type="button" className={`posdash-sort-tab ${sortBy === 'count' ? 'active' : ''}`} onClick={() => setSortBy('count')}>按笔数</button>
+        <button type="button" className={`posdash-sort-tab ${sortBy === 'pnlDesc' ? 'active' : ''}`} onClick={() => setSortBy('pnlDesc')}>盈利最高</button>
+        <button type="button" className={`posdash-sort-tab ${sortBy === 'pnlAsc' ? 'active' : ''}`} onClick={() => setSortBy('pnlAsc')}>亏损最多</button>
+        <button type="button" className={`posdash-sort-tab ${sortBy === 'winRate' ? 'active' : ''}`} onClick={() => setSortBy('winRate')}>按胜率</button>
+      </div>
       {stats.map((item, index) => {
         const isProfit = item.winRate >= 50;
         const barWidth = Math.min(100, (item.count / maxCount) * 100);

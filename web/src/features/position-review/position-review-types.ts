@@ -69,6 +69,7 @@ export interface PositionReviewState {
   configured: boolean;
   venues?: PositionReviewVenues;
   syncedAt: string | null;
+  syncedAtByVenue?: Partial<Record<PositionVenue, string | null>>;
   warning?: string | null;
   exnessImport?: {
     directory: string;

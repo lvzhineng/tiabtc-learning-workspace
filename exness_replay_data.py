@@ -8,8 +8,9 @@ from range_cache import missing_ranges_from_coverage
 
 
 class ExnessReplayData:
-    def __init__(self, database, database_lock, provider, load_credentials):
+    def __init__(self, database, database_lock, provider, load_credentials, read_database=None):
         self.database, self.database_lock = database, database_lock
+        self.read_database = read_database or database
         self.provider, self.load_credentials = provider, load_credentials
         self.locks_guard = threading.Lock()
         self.locks = {}
@@ -21,7 +22,7 @@ class ExnessReplayData:
             return self.locks.setdefault(key, threading.Lock())
 
     def _rows(self, scope, symbol, interval, start, end):
-        with self.database() as connection:
+        with self.read_database() as connection:
             rows = connection.execute(
                 """SELECT timestamp, open, high, low, close FROM exness_market_candles
                    WHERE scope=? AND symbol=? AND interval=? AND timestamp BETWEEN ? AND ?
@@ -29,7 +30,7 @@ class ExnessReplayData:
         return [dict(row) for row in rows]
 
     def _missing(self, scope, symbol, interval, start, end):
-        with self.database() as connection:
+        with self.read_database() as connection:
             ranges = connection.execute(
                 """SELECT start_timestamp, end_timestamp FROM exness_market_cache_ranges
                    WHERE scope=? AND symbol=? AND interval=? AND end_timestamp>=? AND start_timestamp<=?

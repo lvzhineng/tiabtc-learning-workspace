@@ -9,7 +9,9 @@ $ErrorActionPreference = "Stop"
 $workspaceRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
 $webRoot = Join-Path $workspaceRoot "web"
 $runtimeRoot = Join-Path $workspaceRoot ".run"
-$backendUrl = "http://127.0.0.1:8765/api/health"
+$apiPort = if ($env:TIA_API_PORT) { [int]$env:TIA_API_PORT } else { 8765 }
+$webPort = if ($env:TIA_WEB_PORT) { [int]$env:TIA_WEB_PORT } else { 3000 }
+$backendUrl = "http://127.0.0.1:${apiPort}/api/health"
 $serverPath = Join-Path $workspaceRoot "study_server.py"
 
 function Get-ExpectedBackendVersionNeedle {
@@ -23,7 +25,7 @@ function Get-ExpectedBackendVersionNeedle {
 }
 
 $expectedBackendVersion = Get-ExpectedBackendVersionNeedle
-$frontendBaseUrl = "http://127.0.0.1:3000/"
+$frontendBaseUrl = "http://127.0.0.1:${webPort}/"
 # Windows PowerShell 5.1 may misdecode UTF-8 HTML without an HTTP charset.
 # Match the app entry instead of the localized page title.
 # Vite may append an HMR timestamp (?t=...) to the entry URL.
@@ -100,7 +102,7 @@ function Test-LegacyBackendDirectory {
 function Request-WorkspaceBackendRestart {
     $listener = Get-NetTCPConnection `
         -LocalAddress "127.0.0.1" `
-        -LocalPort 8765 `
+        -LocalPort $apiPort `
         -State Listen `
         -ErrorAction SilentlyContinue |
         Select-Object -First 1
@@ -118,14 +120,14 @@ function Request-WorkspaceBackendRestart {
     if ($processInfo.Name -ne 'python.exe' -or
         ($command -notmatch $scriptPattern -and
          ($command -notmatch $legacyPattern -or -not (Test-LegacyBackendDirectory $listener.OwningProcess)))) {
-        throw "无法确认 8765 端口属于当前项目，未停止 PID $($listener.OwningProcess)。请关闭旧版启动窗口后再试。"
+        throw "无法确认 ${apiPort} 端口属于当前项目，未停止 PID $($listener.OwningProcess)。请关闭旧版启动窗口后再试。"
     }
     $old = Get-Process -Id $listener.OwningProcess -ErrorAction SilentlyContinue
     if (-not $old) { return $false }
     if ([Math]::Abs(($old.StartTime - $processInfo.CreationDate).TotalSeconds) -gt 0.01) {
         throw "数据服务进程已变更，请重新运行启动脚本。"
     }
-    if (Get-NetTCPConnection -LocalPort 8765 -State Established -OwningProcess $old.Id -ErrorAction SilentlyContinue) {
+    if (Get-NetTCPConnection -LocalPort $apiPort -State Established -OwningProcess $old.Id -ErrorAction SilentlyContinue) {
         throw "数据服务正在处理请求，请等待保存或同步结束后重试。"
     }
     Write-Host "正在重启本项目的数据服务 (PID $($old.Id))..." -ForegroundColor Yellow
@@ -169,24 +171,77 @@ if (-not $pythonCommand) {
     $pythonCommand = Get-Command python -ErrorAction SilentlyContinue
 }
 $npmCommand = Get-Command npm.cmd -ErrorAction SilentlyContinue
+$nodeCommand = Get-Command node.exe -ErrorAction SilentlyContinue
+if (-not $nodeCommand) {
+    $nodeCommand = Get-Command node -ErrorAction SilentlyContinue
+}
 
 if (-not $pythonCommand) {
-    throw "未找到 Python。请安装 Python 3，并确保 python 命令可用。"
+    throw "未找到 Python。请安装 Python 3.9+，并确保 python 命令可用。"
 }
-if (-not $npmCommand) {
-    throw "未找到 npm。请安装 Node.js，并确保 npm 命令可用。"
+if (-not $npmCommand -or -not $nodeCommand) {
+    throw "未找到 Node.js / npm。请安装 Node.js 18+，并确保 node 与 npm 命令可用。"
+}
+
+$prevErrorAction = $ErrorActionPreference
+$ErrorActionPreference = "Continue"
+try {
+    & $pythonCommand.Source -c "import sys; assert sys.version_info >= (3, 9)" 2>$null
+    $pythonVersionExit = $LASTEXITCODE
+} finally {
+    $ErrorActionPreference = $prevErrorAction
+}
+if ($pythonVersionExit -ne 0) {
+    throw "Python 版本过低，请安装 Python 3.9 或更高版本。"
+}
+$nodeMajor = [int]((& $nodeCommand.Source -p "process.versions.node.split('.')[0]") -replace '[^0-9]', '')
+if ($nodeMajor -lt 18) {
+    throw "Node.js 版本过低（当前 v$nodeMajor），请安装 Node.js 18 或更高版本。"
 }
 
 New-Item -ItemType Directory -Path $runtimeRoot -Force | Out-Null
 
-& $pythonCommand.Source -c "import ccxt, cryptography, tzdata; assert tuple(map(int, ccxt.__version__.split('.')[:3])) >= (4, 5, 56)" 2>$null
-if ($LASTEXITCODE -ne 0) {
-    Write-Host "正在安装或更新后端 Python 依赖..." -ForegroundColor Yellow
-    & $pythonCommand.Source -m pip install -r (Join-Path $workspaceRoot "requirements.txt")
-    if ($LASTEXITCODE -ne 0) {
-        throw "后端 Python 依赖安装失败。"
+$depCheckScript = "import ccxt, cryptography, requests, tzdata; assert tuple(map(int, ccxt.__version__.split('.')[:3])) >= (4, 5, 56)"
+$venvDir = Join-Path $workspaceRoot ".venv"
+$venvPython = Join-Path $venvDir "Scripts\python.exe"
+$pythonExe = $pythonCommand.Source
+
+function Test-PythonDependencies {
+    param([string]$Executable)
+    $oldAction = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        & $Executable -c $depCheckScript 2>$null
+        return ($LASTEXITCODE -eq 0)
+    } finally {
+        $ErrorActionPreference = $oldAction
     }
 }
+
+if (Test-Path $venvPython) {
+    $pythonExe = $venvPython
+    if (-not (Test-PythonDependencies -Executable $pythonExe)) {
+        Write-Host "正在虚拟环境 (.venv) 中安装或更新后端 Python 依赖..." -ForegroundColor Yellow
+        & $pythonExe -m pip install -r (Join-Path $workspaceRoot "requirements.txt")
+        if ($LASTEXITCODE -ne 0) {
+            throw "后端 Python 依赖安装失败。"
+        }
+    }
+} else {
+    if (-not (Test-PythonDependencies -Executable $pythonExe)) {
+        Write-Host "全局 Python 缺少依赖，正在创建隔离虚拟环境 (.venv)..." -ForegroundColor Yellow
+        & $pythonExe -m venv $venvDir
+        if ($LASTEXITCODE -eq 0 -and (Test-Path $venvPython)) {
+            $pythonExe = $venvPython
+        }
+        Write-Host "正在安装或更新后端 Python 依赖..." -ForegroundColor Yellow
+        & $pythonExe -m pip install -r (Join-Path $workspaceRoot "requirements.txt")
+        if ($LASTEXITCODE -ne 0) {
+            throw "后端 Python 依赖安装失败。"
+        }
+    }
+}
+$pythonCommand = Get-Command $pythonExe -ErrorAction Stop
 
 if (-not (Test-Path (Join-Path $webRoot "node_modules/@tradecanvas/chart/package.json")) -or
     -not (Test-Path (Join-Path $webRoot "node_modules/@tradecanvas/core/package.json"))) {
@@ -208,7 +263,7 @@ $restartSignal = $null
 
 try {
     if (-not $RestartBackend -and (Test-Endpoint -Uri $backendUrl -ExpectedText $expectedBackendVersion)) {
-        Write-Host "后端已经运行，直接复用 8765 端口。" -ForegroundColor DarkGray
+        Write-Host "后端已经运行，直接复用 ${apiPort} 端口。" -ForegroundColor DarkGray
     } elseif (Request-WorkspaceBackendRestart) {
         Write-Host "原启动窗口已完成后端重启。" -ForegroundColor Green
     } else {
@@ -217,7 +272,7 @@ try {
     }
 
     if (Test-Endpoint -Uri $frontendBaseUrl -ExpectedText $frontendEntryNeedle) {
-        Write-Host "前端已经运行，直接复用 3000 端口。" -ForegroundColor DarkGray
+        Write-Host "前端已经运行，直接复用 ${webPort} 端口。" -ForegroundColor DarkGray
     } else {
         Write-Host "正在启动复盘界面..." -ForegroundColor Cyan
         $frontendProcess = Start-Process `
@@ -225,7 +280,7 @@ try {
             -ArgumentList @(
                 "run", "dev", "--",
                 "--host", "127.0.0.1",
-                "--port", "3000",
+                "--port", "$webPort",
                 "--strictPort"
             ) `
             -WorkingDirectory $webRoot `

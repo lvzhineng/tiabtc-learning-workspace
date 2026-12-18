@@ -12,6 +12,8 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
+import workspace_config
+
 from gate_cfd_provider import validate_cfd_position_scope
 
 
@@ -104,7 +106,7 @@ class GateCfdPositionProvider:
                         headers={"Accept": "application/json", "KEY": self.api_key,
                                  "Timestamp": stamp, "SIGN": signature}, method="GET",
                     )
-                    with urlopen(request, timeout=15) as response:
+                    with workspace_config.urlopen_with_proxy(request, timeout=15, default_urlopen=urlopen) as response:
                         encoded = response.read(5_000_001)
                     if len(encoded) > 5_000_000:
                         raise RuntimeError("Gate CFD 账户响应过大")
@@ -135,11 +137,15 @@ class GateCfdPositionProvider:
             raise RuntimeError("Gate CFD 当前持仓格式无效")
         return [parse_cfd_position(row, closed=False) for row in rows]
 
-    def fetch_closed_positions(self, now_ms):
+    def fetch_closed_positions(self, now_ms, begin_time_ms=None):
+        min_start_ms = history_start_ms(now_ms)
+        effective_start_ms = max(min_start_ms, int(begin_time_ms)) if begin_time_ms is not None else min_start_ms
+        if effective_start_ms > now_ms:
+            effective_start_ms = min_start_ms
         positions = {}
         for page in range(1, 101):
             data = self._get("/tradfi/positions/history", {
-                "begin_time": history_start_ms(now_ms) // 1000, "end_time": now_ms // 1000,
+                "begin_time": effective_start_ms // 1000, "end_time": now_ms // 1000,
                 "page": page, "page_size": 100,
             })
             rows = data.get("list")

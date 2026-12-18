@@ -13,6 +13,7 @@ import {
   Keyboard,
   Settings,
 } from 'lucide-react';
+import { readLocalUiState, storedBoolean, writeLocalUiState } from '@/ui/persistence/local-ui-state';
 import { ShortcutHelpModal } from '@/ui/feedback/ShortcutHelpModal';
 import { SettingsModal } from '@/app/SettingsModal';
 import { TRADE_SETUP_PARAMS, parseTradeSetupLink, readTradeSetupSearch } from '@/features/review-workspace/trade-setup-link';
@@ -158,6 +159,14 @@ export function AppShell() {
   const [showShortcuts, setShowShortcuts] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const [showHeaderIntro, setShowHeaderIntro] = useState(true);
+  const [pinnedHeader, setPinnedHeader] = useState<boolean>(() =>
+    storedBoolean(readLocalUiState('tiabtc-shell-prefs').pinnedHeader, false)
+  );
+
+  const handleTogglePinnedHeader = useCallback((pinned: boolean) => {
+    setPinnedHeader(pinned);
+    writeLocalUiState('tiabtc-shell-prefs', { pinnedHeader: pinned });
+  }, []);
 
   useEffect(() => {
     const handlePopState = () => {
@@ -269,7 +278,7 @@ export function AppShell() {
 
   return (
     <div className="app-shell">
-      <div className={`app-header-dock${showHeaderIntro ? ' is-intro' : ''}`}>
+      <div className={`app-header-dock${showHeaderIntro ? ' is-intro' : ''}${pinnedHeader ? ' is-pinned' : ''}`}>
         <button
           type="button"
           className="app-header-reveal"
@@ -431,6 +440,8 @@ export function AppShell() {
       <SettingsModal
         isOpen={showSettings}
         onClose={() => setShowSettings(false)}
+        pinnedHeader={pinnedHeader}
+        onTogglePinnedHeader={handleTogglePinnedHeader}
       />
     </div>
   );

@@ -883,10 +883,11 @@ export function ChartWorkspace({
     [handleSymbolChange, symbols]
   );
 
+  const [cfdPickerOpenSignal, setCfdPickerOpenSignal] = useState(0);
+
   useEffect(() => {
-    const handleOpenSearchShortcut = (event: KeyboardEvent) => {
+    const handleWorkspaceShortcuts = (event: KeyboardEvent) => {
       if (
-        isCfd ||
         event.defaultPrevented ||
         document.querySelector('[aria-modal="true"]')
       ) {
@@ -894,12 +895,33 @@ export function ChartWorkspace({
       }
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
         event.preventDefault();
-        setShowSymbolSearch(true);
+        if (isCfd) {
+          setCfdPickerOpenSignal((value) => value + 1);
+        } else {
+          setShowSymbolSearch(true);
+        }
+        return;
+      }
+      if (event.ctrlKey || event.metaKey || event.altKey) return;
+      const target = event.target as HTMLElement | null;
+      if (
+        target &&
+        (['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName.toUpperCase()) ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (/^[1-7]$/.test(event.key)) {
+        const nextTimeframe = REVIEW_TIMEFRAMES[Number(event.key) - 1];
+        if (nextTimeframe) {
+          event.preventDefault();
+          handleTimeframeChange(nextTimeframe);
+        }
       }
     };
-    window.addEventListener('keydown', handleOpenSearchShortcut);
-    return () => window.removeEventListener('keydown', handleOpenSearchShortcut);
-  }, [isCfd]);
+    window.addEventListener('keydown', handleWorkspaceShortcuts);
+    return () => window.removeEventListener('keydown', handleWorkspaceShortcuts);
+  }, [handleTimeframeChange, isCfd]);
 
   // Build System Markers for Video Review
   const videoReplayContext =
@@ -1031,12 +1053,12 @@ export function ChartWorkspace({
         symbol: activeSymbol,
         time: chartTimeMs === undefined ? undefined : `北京时间 ${formatChartTime(chartTimeMs, activeTimeframe)}`,
         timeframe: TIMEFRAME_DISPLAY_MAP[activeTimeframe],
-        source: 'Gate CFD',
+        source: isCfd ? 'Gate CFD' : 'Bybit 永续',
       });
       const url = URL.createObjectURL(png);
       const anchor = document.createElement('a');
       anchor.href = url;
-      anchor.download = `Gate-CFD-${activeSymbol}-${TIMEFRAME_DISPLAY_MAP[activeTimeframe]}-${Date.now()}.png`;
+      anchor.download = `${isCfd ? 'Gate-CFD' : 'Bybit'}-${activeSymbol}-${TIMEFRAME_DISPLAY_MAP[activeTimeframe]}-${Date.now()}.png`;
       anchor.click();
       window.setTimeout(() => URL.revokeObjectURL(url), 1000);
       toast.success('图表图片已导出');
@@ -1045,7 +1067,7 @@ export function ChartWorkspace({
     } finally {
       setExportingChart(false);
     }
-  }, [activeSymbol, activeTimeframe, exportingChart, themeMode, visibleCandles]);
+  }, [activeSymbol, activeTimeframe, exportingChart, isCfd, themeMode, visibleCandles]);
   const hasVisibleCandles = visibleCandles.length > 0;
   // Keep the element identity stable across hover / layout renders so the
   // memoized ChartCanvas can skip work while only the crosshair readout changes.
@@ -1061,7 +1083,7 @@ export function ChartWorkspace({
         {copyingChart ? <RefreshCw size={13} className="spin" /> : <Copy size={13} />}
         <span>{copyingChart ? '复制中' : '复制图表'}</span>
       </button>
-      {isCfd && <button
+      <button
         type="button"
         className="ui-btn review-copy-chart review-export-chart"
         onClick={exportChart}
@@ -1070,9 +1092,9 @@ export function ChartWorkspace({
       >
         {exportingChart ? <RefreshCw size={13} className="spin" /> : <Download size={13} />}
         <span>{exportingChart ? '导出中' : '导出图片'}</span>
-      </button>}
+      </button>
     </>
-  ), [copyChart, copyingChart, exportChart, exportingChart, hasVisibleCandles, isCfd, loading]);
+  ), [copyChart, copyingChart, exportChart, exportingChart, hasVisibleCandles, loading]);
   const chartSessionBands = useMemo(
     () => (daySession ? [] : sessionBands),
     [daySession, sessionBands]
@@ -1119,6 +1141,7 @@ export function ChartWorkspace({
               loading={catalogLoading}
               warning={catalogWarning}
               onRefresh={() => setCatalogRefresh((value) => value + 1)}
+              openSignal={cfdPickerOpenSignal}
             />
           ) : <button
             type="button"

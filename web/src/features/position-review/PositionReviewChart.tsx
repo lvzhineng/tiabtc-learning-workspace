@@ -418,67 +418,103 @@ export const PositionReviewChart = memo(function PositionReviewChart({
     [contextReady, displayedCandles, entryTimeMs, focusExitMs, timeframe]
   );
 
+  const handleViewportAnchorChange = useCallback(
+    (_: number, visibleSpan: number) => {
+      const zoomed = visibleSpan <= 35;
+      setLabelViewport((current) =>
+        current.contextKey === chartContextKey && current.zoomed === zoomed
+          ? current
+          : { contextKey: chartContextKey, zoomed }
+      );
+    },
+    [chartContextKey]
+  );
+
+  const hasCandles = displayedCandles.length > 0;
+  const hasTrajectory = Boolean(position.fills && position.fills.length >= 2);
+  const toolbarActions = useMemo(
+    () => (
+      <div className="posrev-chart-controls posrev-chart-overlay-actions">
+        {otherPositions.length > 0 && (
+          <button
+            type="button"
+            className={`posrev-copy-chart ${showOtherPositions ? 'active' : ''}`}
+            onClick={onToggleOtherPositions}
+            aria-pressed={showOtherPositions}
+            title={showOtherPositions ? '隐藏同交易所、同交易对其他仓位的成交记录' : '显示同交易所、同交易对其他仓位的成交记录'}
+          >
+            {showOtherPositions ? <Eye size={14} /> : <EyeOff size={14} />}
+            <span>{showOtherPositions ? '隐藏其他仓位' : '显示其他仓位'}</span>
+          </button>
+        )}
+        {chartLoading && hasCandles ? (
+          <div className="posrev-venue-badge posrev-refreshing">更新中</div>
+        ) : hasCandles ? (
+          <div
+            title={offsetTitle}
+            className={`posrev-venue-badge ${
+              candleVenue === 'bitget' || candleVenue === 'gate' ? 'fallback' : ''
+            }`}
+          >
+            {sourceLabel}
+          </div>
+        ) : null}
+        {hasTrajectory && (
+          <button
+            type="button"
+            className={`posrev-copy-chart posrev-trajectory-btn ${showTrajectory ? 'active' : ''}`}
+            onClick={() => setShowTrajectory((v) => !v)}
+            title={grouped ? '显示或隐藏当前单笔仓位的调仓轨迹' : '显示/隐藏分批调仓折线轨迹'}
+          >
+            <GitCommit size={14} />
+            <span>{showTrajectory ? '隐藏轨迹' : grouped ? '单笔轨迹' : '调仓轨迹'}</span>
+          </button>
+        )}
+        <button
+          type="button"
+          className="posrev-copy-chart"
+          onClick={copyChart}
+          disabled={copyingChart || !hasCandles}
+          title="复制 K 线图到剪贴板"
+        >
+          {copyingChart ? <RefreshCw size={14} className="spin" /> : <Copy size={14} />}
+          <span>{copyingChart ? '复制中' : '复制图表'}</span>
+        </button>
+        <button type="button" className="posrev-copy-chart posrev-export-card" onClick={() => void exportCard()}
+          disabled={exportingCard || copyingChart || !hasCandles}>
+          {exportingCard ? '导出中…' : '导出复盘卡片'}
+        </button>
+      </div>
+    ),
+    [
+      candleVenue,
+      chartLoading,
+      copyChart,
+      copyingChart,
+      exportCard,
+      exportingCard,
+      grouped,
+      hasCandles,
+      hasTrajectory,
+      offsetTitle,
+      onToggleOtherPositions,
+      otherPositions.length,
+      showOtherPositions,
+      showTrajectory,
+      sourceLabel,
+    ]
+  );
+
   return (
     <div ref={chartRootRef} className="bitlang-chart">
       <ChartCanvas
         key={drawingWorkspace.key}
-        toolbarActions={<>
-          <div className="posrev-chart-controls posrev-chart-overlay-actions">
-            {otherPositions.length > 0 && (
-              <button
-                type="button"
-                className={`posrev-copy-chart ${showOtherPositions ? 'active' : ''}`}
-                onClick={onToggleOtherPositions}
-                aria-pressed={showOtherPositions}
-                title={showOtherPositions ? '隐藏同交易所、同交易对其他仓位的成交记录' : '显示同交易所、同交易对其他仓位的成交记录'}
-              >
-                {showOtherPositions ? <Eye size={14} /> : <EyeOff size={14} />}
-                <span>{showOtherPositions ? '隐藏其他仓位' : '显示其他仓位'}</span>
-              </button>
-            )}
-            {chartLoading && displayedCandles.length > 0 ? (
-              <div className="posrev-venue-badge posrev-refreshing">更新中</div>
-            ) : displayedCandles.length > 0 ? (
-              <div
-                title={offsetTitle}
-                className={`posrev-venue-badge ${
-                  candleVenue === 'bitget' || candleVenue === 'gate' ? 'fallback' : ''
-                }`}
-              >
-                {sourceLabel}
-              </div>
-            ) : null}
-            {position.fills && position.fills.length >= 2 && (
-              <button
-                type="button"
-                className={`posrev-copy-chart posrev-trajectory-btn ${showTrajectory ? 'active' : ''}`}
-                onClick={() => setShowTrajectory((v) => !v)}
-                title={grouped ? '显示或隐藏当前单笔仓位的调仓轨迹' : '显示/隐藏分批调仓折线轨迹'}
-              >
-                <GitCommit size={14} />
-                <span>{showTrajectory ? '隐藏轨迹' : grouped ? '单笔轨迹' : '调仓轨迹'}</span>
-              </button>
-            )}
-            <button
-              type="button"
-              className="posrev-copy-chart"
-              onClick={copyChart}
-              disabled={copyingChart || displayedCandles.length === 0}
-              title="复制 K 线图到剪贴板"
-            >
-              {copyingChart ? <RefreshCw size={14} className="spin" /> : <Copy size={14} />}
-              <span>{copyingChart ? '复制中' : '复制图表'}</span>
-            </button>
-            <button type="button" className="posrev-copy-chart posrev-export-card" onClick={() => void exportCard()}
-              disabled={exportingCard || copyingChart || displayedCandles.length === 0}>
-              {exportingCard ? '导出中…' : '导出复盘卡片'}
-            </button>
-          </div>
-        </>}
+        toolbarActions={toolbarActions}
         indicatorScope="position"
         candles={displayedCandles}
         symbol={symbol}
         interval={timeframe}
+        pricePrecision={displayedPricePrecision}
         viewportContextKey={chartContextKey}
         themeMode={themeMode}
         systemMarkers={markers}
@@ -486,14 +522,7 @@ export const PositionReviewChart = memo(function PositionReviewChart({
         trajectoryPoints={trajectoryPoints}
         focusRangeMs={focusRangeMs}
         focusRevision={focusRevision}
-        onViewportAnchorChange={(_, visibleSpan) => {
-          const zoomed = visibleSpan <= 35;
-          setLabelViewport((current) =>
-            current.contextKey === chartContextKey && current.zoomed === zoomed
-              ? current
-              : { contextKey: chartContextKey, zoomed }
-          );
-        }}
+        onViewportAnchorChange={handleViewportAnchorChange}
         onCrosshairMove={setHoveredCandle}
         onLoadEarlier={loadEarlier}
         isLoadingEarlier={isLoadingEarlier}

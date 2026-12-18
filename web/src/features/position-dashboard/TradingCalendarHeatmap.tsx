@@ -24,17 +24,19 @@ interface DayStats {
 
 const WEEKDAY_LABELS = ['一', '二', '三', '四', '五', '六', '日'];
 
+const SHANGHAI_DATE_FORMATTER = new Intl.DateTimeFormat('zh-CN', {
+  timeZone: 'Asia/Shanghai',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+});
+
 // Asia/Shanghai YYYY-MM-DD
 function formatShanghaiDate(timestampMs: number): string {
   if (!timestampMs || Number.isNaN(timestampMs)) return '';
   const date = new Date(timestampMs);
   if (Number.isNaN(date.getTime())) return '';
-  const parts = new Intl.DateTimeFormat('zh-CN', {
-    timeZone: 'Asia/Shanghai',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-  }).formatToParts(date);
+  const parts = SHANGHAI_DATE_FORMATTER.formatToParts(date);
   const y = parts.find((p) => p.type === 'year')?.value || '1970';
   const m = parts.find((p) => p.type === 'month')?.value || '01';
   const d = parts.find((p) => p.type === 'day')?.value || '01';
@@ -42,6 +44,7 @@ function formatShanghaiDate(timestampMs: number): string {
 }
 
 export function TradingCalendarHeatmap({
+  currency,
   positions,
   selectedDate,
   onSelectDate,
@@ -123,6 +126,33 @@ export function TradingCalendarHeatmap({
     return grid;
   }, [anchorEndMs, dailyMap, positions]);
 
+  const { colorCurrency, maxAbsPnl } = useMemo(() => {
+    const currencies = new Set<string>();
+    for (const stats of dailyMap.values()) {
+      for (const unit of Object.keys(stats.pnlByCurrency)) {
+        currencies.add(unit);
+      }
+    }
+    const target =
+      currency && currencies.has(currency)
+        ? currency
+        : currencies.size === 1
+          ? Array.from(currencies)[0]
+          : null;
+    if (!target) return { colorCurrency: null as string | null, maxAbsPnl: 0 };
+    let maxAbs = 0;
+    for (const week of weeks) {
+      for (const day of week) {
+        const val = day.pnlByCurrency[target];
+        if (val != null) {
+          const abs = Math.abs(val);
+          if (abs > maxAbs) maxAbs = abs;
+        }
+      }
+    }
+    return { colorCurrency: target, maxAbsPnl: maxAbs };
+  }, [currency, dailyMap, weeks]);
+
   const summary = useMemo(() => {
     let tradingDays = 0;
     let profitDays = 0;
@@ -133,15 +163,34 @@ export function TradingCalendarHeatmap({
       for (const day of week) {
         if (day.count === 0) continue;
         tradingDays += 1;
-        const netWins = day.winCount - day.lossCount;
-        if (netWins > 0) profitDays += 1;
-        else if (netWins < 0) lossDays += 1;
-        if (!best || day.winCount > best.winCount) best = day;
-        if (!worst || day.winCount < worst.winCount) worst = day;
+        const currencyPnl = colorCurrency ? day.pnlByCurrency[colorCurrency] : undefined;
+        if (currencyPnl !== undefined) {
+          if (currencyPnl > 0) profitDays += 1;
+          else if (currencyPnl < 0) lossDays += 1;
+        } else {
+          const netWins = day.winCount - day.lossCount;
+          if (netWins > 0) profitDays += 1;
+          else if (netWins < 0) lossDays += 1;
+        }
+        const dayRate = day.winCount / day.count;
+        if (
+          !best ||
+          dayRate > best.winCount / best.count ||
+          (dayRate === best.winCount / best.count && day.count > best.count)
+        ) {
+          best = day;
+        }
+        if (
+          !worst ||
+          dayRate < worst.winCount / worst.count ||
+          (dayRate === worst.winCount / worst.count && day.count > worst.count)
+        ) {
+          worst = day;
+        }
       }
     }
     return { tradingDays, profitDays, lossDays, best, worst };
-  }, [weeks]);
+  }, [colorCurrency, weeks]);
 
   const monthLabels = useMemo(
     () =>
@@ -155,6 +204,13 @@ export function TradingCalendarHeatmap({
 
   const cellClassFor = (day: DayStats): string => {
     if (day.count === 0) return 'cal-cell-empty';
+    const currencyPnl = colorCurrency ? day.pnlByCurrency[colorCurrency] : undefined;
+    if (currencyPnl !== undefined) {
+      if (Math.abs(currencyPnl) < 1e-9) return 'cal-cell-even';
+      const ratio = maxAbsPnl > 0 ? Math.abs(currencyPnl) / maxAbsPnl : 0.5;
+      const level = ratio > 0.66 ? 'high' : ratio > 0.25 ? 'mid' : 'low';
+      return `cal-cell-${currencyPnl > 0 ? 'profit' : 'loss'}-${level}`;
+    }
     if (day.winCount === day.lossCount) return 'cal-cell-even';
     const ratio = Math.abs(day.winCount - day.lossCount) / Math.max(1, day.count);
     const level = ratio > 0.66 ? 'high' : ratio > 0.33 ? 'mid' : 'low';
@@ -218,7 +274,11 @@ export function TradingCalendarHeatmap({
               <span>{focusDay.dateStr} 无平仓交易</span>
             )
           ) : (
-          <span>颜色表示当日胜负笔数；金额按币种分别展示，点击筛选日记</span>
+            <span>
+              {colorCurrency
+                ? `颜色表示当日净盈亏（${colorCurrency}）；点击格子筛选日记`
+                : '多币种视图：颜色表示当日胜负笔数，点击筛选日记'}
+            </span>
           )}
         </div>
         <div className="cal-heatmap-legend">

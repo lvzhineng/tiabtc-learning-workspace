@@ -12,18 +12,14 @@
   max-width: 100%;
   overflow-y: auto;
   overflow-x: hidden;
-  padding: 18px 22px 40px;
-  background: var(--bg-dark-900);
   color: var(--text-primary);
   box-sizing: border-box;
-  gap: 14px;
   container-type: inline-size;
   container-name: posdash;
 }
 
 .posdash-container > * {
   width: 100%;
-  max-width: 1520px;
   flex-shrink: 0;
 }
 
@@ -34,7 +30,6 @@
 .posdash-header {
   display: flex;
   flex-direction: column;
-  gap: 14px;
   min-width: 0;
 }
 
@@ -43,7 +38,6 @@
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
-  gap: 12px;
 }
 
 .posdash-header-actions {
@@ -51,13 +45,11 @@
   align-items: center;
   justify-content: flex-end;
   flex-wrap: wrap;
-  gap: 8px;
 }
 
 .posdash-title-group {
   display: flex;
   align-items: center;
-  gap: 12px;
   min-width: 0;
 }
 
@@ -65,47 +57,28 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 38px;
-  height: 38px;
   flex-shrink: 0;
-  border-radius: 11px;
-  background: linear-gradient(140deg, #6a8dff 0%, var(--accent-blue) 55%, #3554d9 100%);
   color: #fff;
-  box-shadow:
-    0 0 0 1px rgba(255, 255, 255, 0.08) inset,
-    0 6px 16px -6px color-mix(in srgb, var(--accent-blue) 70%, transparent);
 }
 
 .posdash-title-text h2 {
   margin: 0;
-  font-size: 18px;
-  font-weight: 700;
   color: var(--text-primary);
-  letter-spacing: -0.02em;
   line-height: 1.25;
 }
 
 .posdash-title-text span {
-  font-size: 12px;
   color: var(--text-muted);
 }
 
 .posdash-title-text strong {
   color: var(--text-secondary);
-  font-family: var(--font-mono);
-  font-weight: 600;
 }
 
 .posdash-filters {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 10px 18px;
-  padding: 10px 14px;
-  background: var(--bg-dark-800);
-  border: 1px solid var(--border-color);
-  border-radius: var(--radius-md);
-  box-shadow: var(--shadow-card);
 }
 
 .posdash-filter-field {
@@ -115,7 +88,6 @@
 }
 
 .posdash-filter-label {
-  font-size: 11.5px;
   font-weight: 500;
   color: var(--text-muted);
   white-space: nowrap;
@@ -124,9 +96,6 @@
 .posdash-segmented-group {
   display: inline-flex;
   align-items: center;
-  background: var(--bg-dark-700);
-  padding: 2px;
-  border-radius: 9px;
   border: 1px solid var(--border-color);
   gap: 2px;
 }
@@ -135,12 +104,8 @@
   border: none;
   background: transparent;
   color: var(--text-muted);
-  height: 26px;
-  padding: 0 11px;
   font-family: inherit;
-  font-size: 12px;
   font-weight: 500;
-  border-radius: 6px;
   cursor: pointer;
   transition: all 0.15s ease;
   line-height: 1;
@@ -151,10 +116,8 @@
 }
 
 .posdash-segmented-btn.active {
-  background: var(--bg-dark-800);
   color: var(--text-primary);
   font-weight: 600;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25), 0 0 0 1px var(--border-active);
 }
 
 [data-theme='light'] .posdash-segmented-btn.active {
@@ -162,22 +125,14 @@
 }
 
 .posdash-select {
-  height: 30px;
   min-width: 132px;
   padding: 0 10px;
-  background: var(--bg-dark-700);
   color: var(--text-primary);
   border: 1px solid var(--border-color);
-  border-radius: var(--radius-sm);
   font-family: inherit;
-  font-size: 12px;
   cursor: pointer;
   outline: none;
   transition: border-color 0.15s ease, box-shadow 0.15s ease;
-}
-
-.posdash-select:hover {
-  border-color: var(--border-active);
 }
 
 .posdash-select:focus {
@@ -189,9 +144,7 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  height: 32px;
   padding: 0 13px;
-  border-radius: var(--radius-sm);
   font-family: inherit;
   font-size: 12px;
   font-weight: 600;
@@ -216,8 +169,6 @@
   background: var(--accent-blue);
   color: #fff;
   border-color: transparent;
-  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.12) inset,
-    0 4px 12px -4px color-mix(in srgb, var(--accent-blue) 60%, transparent);
 }
 
 .posdash-btn.primary:hover:not(:disabled) {
@@ -227,17 +178,7 @@
 .posdash-balance-chip {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
-  height: 32px;
-  padding: 0 12px;
-  background: color-mix(in srgb, var(--accent-green) 8%, var(--bg-dark-800));
   border: 1px solid color-mix(in srgb, var(--accent-green) 28%, var(--border-color));
-  border-radius: 999px;
-  font-family: var(--font-mono);
-  font-size: 12.5px;
-  font-weight: 600;
-  color: var(--accent-green);
-  letter-spacing: -0.01em;
 }
 
 .posdash-live-dot {
@@ -266,8 +207,6 @@
 
 .posdash-kpi-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1.5fr) repeat(4, minmax(0, 1fr));
-  gap: 12px;
   min-width: 0;
 }
 
@@ -275,10 +214,8 @@
   position: relative;
   display: flex;
   flex-direction: column;
-  padding: 15px 16px;
   background: var(--bg-dark-800);
   border: 1px solid var(--border-color);
-  border-radius: var(--radius-md);
   box-shadow: var(--shadow-card);
   transition: border-color 0.15s ease, box-shadow 0.15s ease;
   min-width: 0;
@@ -287,10 +224,6 @@
 
 .posdash-kpi-card:hover {
   border-color: var(--border-active);
-}
-
-.posdash-kpi-card.hero {
-  padding: 16px 18px;
 }
 
 .posdash-kpi-card.hero::before {
@@ -303,12 +236,10 @@
 
 .posdash-kpi-card.hero.profit-glow {
   --hero-tint: color-mix(in srgb, var(--accent-green) 16%, transparent);
-  border-color: color-mix(in srgb, var(--accent-green) 30%, var(--border-color));
 }
 
 .posdash-kpi-card.hero.loss-glow {
   --hero-tint: color-mix(in srgb, var(--accent-red) 16%, transparent);
-  border-color: color-mix(in srgb, var(--accent-red) 30%, var(--border-color));
 }
 
 .posdash-kpi-card.hero .posdash-kpi-value {
@@ -321,72 +252,23 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin-bottom: 6px;
 }
 
 .posdash-kpi-title {
-  font-size: 12px;
   color: var(--text-muted);
   font-weight: 500;
-}
-
-.posdash-kpi-icon-wrap {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 28px;
-  height: 28px;
-  border-radius: 8px;
-  background: var(--bg-dark-700);
-}
-
-.posdash-kpi-icon-wrap.profit {
-  background: color-mix(in srgb, var(--accent-green) 14%, transparent);
-  color: var(--accent-green);
-}
-
-.posdash-kpi-icon-wrap.loss {
-  background: color-mix(in srgb, var(--accent-red) 14%, transparent);
-  color: var(--accent-red);
-}
-
-.posdash-kpi-icon-wrap.neutral {
-  background: var(--bg-dark-700);
-  color: var(--text-muted);
-}
-
-.posdash-kpi-icon-wrap.amber {
-  background: color-mix(in srgb, var(--accent-orange) 13%, transparent);
-  color: var(--accent-orange);
-}
-
-.posdash-kpi-icon-wrap.blue {
-  background: var(--accent-soft);
-  color: var(--accent-blue);
 }
 
 .posdash-kpi-value {
   position: relative;
-  font-size: 23px;
-  font-weight: 600;
-  font-family: var(--font-mono, monospace);
-  line-height: 1.15;
-  margin-bottom: 10px;
-  letter-spacing: -0.03em;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 
-.posdash-kpi-value-muted {
-  color: var(--text-secondary);
-}
-
 .posdash-currency-unit {
-  font-size: 12px;
   font-weight: 500;
   color: var(--text-muted);
   margin-left: 5px;
-  letter-spacing: 0;
 }
 
 .posdash-currency-breakdown {
@@ -394,32 +276,23 @@
   display: flex;
   align-items: baseline;
   flex-wrap: wrap;
-  gap: 4px 14px;
-  margin: 4px 0 8px;
-  font-family: var(--font-mono, monospace);
-  font-size: 22px;
-  font-weight: 650;
   font-variant-numeric: tabular-nums;
 }
 
 .posdash-currency-total small {
   color: var(--text-muted);
   font-family: inherit;
-  font-size: 11px;
   font-weight: 500;
 }
 
 .posdash-kpi-footnote {
   position: relative;
   color: var(--text-muted);
-  font-size: 10.5px;
-  line-height: 1.4;
 }
 
 .posdash-kpi-sub {
   position: relative;
   margin-top: auto;
-  font-size: 11.5px;
   color: var(--text-muted);
   display: flex;
   align-items: center;
@@ -427,50 +300,17 @@
   flex-wrap: wrap;
 }
 
-.posdash-kpi-sub strong {
-  font-family: var(--font-mono);
-  font-weight: 600;
-}
-
 .posdash-kpi-sub-split {
   justify-content: space-between;
-}
-
-.posdash-sub-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  height: 22px;
-  font-size: 11px;
-  font-family: var(--font-mono, monospace);
-  padding: 0 8px;
-  border-radius: 999px;
-}
-
-.posdash-sub-chip.profit {
-  background: color-mix(in srgb, var(--accent-green) 12%, transparent);
-  color: var(--accent-green);
-}
-
-.posdash-sub-chip.loss {
-  background: color-mix(in srgb, var(--accent-red) 12%, transparent);
-  color: var(--accent-red);
-}
-
-.posdash-sub-chip.neutral {
-  background: var(--bg-dark-700);
-  color: var(--text-secondary);
 }
 
 .posdash-side-ratio-track {
   display: flex;
   gap: 2px;
-  height: 5px;
   width: 100%;
   border-radius: 999px;
   overflow: hidden;
   background: var(--bg-dark-700);
-  margin-bottom: 8px;
 }
 
 .posdash-side-bar {
@@ -509,8 +349,6 @@
   align-items: stretch;
   background: var(--bg-dark-800);
   border: 1px solid var(--border-color);
-  border-radius: var(--radius-md);
-  box-shadow: var(--shadow-card);
   overflow: hidden;
 }
 
@@ -518,9 +356,7 @@
   display: flex;
   align-items: flex-start;
   gap: 10px;
-  padding: 14px 16px;
   border-right: 1px solid var(--border-color);
-  background: var(--bg-dark-700);
 }
 
 .posdash-compare-head > div {
@@ -531,12 +367,10 @@
 }
 
 .posdash-compare-head strong {
-  font-size: 13px;
   font-weight: 650;
 }
 
 .posdash-compare-head span:not(.posdash-card-icon) {
-  font-size: 11px;
   line-height: 1.5;
   color: var(--text-muted);
 }
@@ -549,9 +383,7 @@
 .posdash-compare-metric {
   display: flex;
   flex-direction: column;
-  gap: 4px;
   min-width: 0;
-  padding: 13px 16px;
 }
 
 .posdash-compare-metric + .posdash-compare-metric {
@@ -559,14 +391,10 @@
 }
 
 .posdash-compare-label {
-  font-size: 11px;
   color: var(--text-muted);
 }
 
 .posdash-compare-value {
-  font-family: var(--font-mono);
-  font-size: 17px;
-  font-weight: 600;
   letter-spacing: -0.02em;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
@@ -583,11 +411,8 @@
   display: inline-flex;
   align-items: center;
   gap: 2px;
-  height: 20px;
   padding: 0 7px;
   border-radius: 999px;
-  font-family: var(--font-mono);
-  font-size: 10.5px;
   font-weight: 600;
 }
 
@@ -607,7 +432,6 @@
 }
 
 .posdash-compare-prev {
-  font-size: 10.5px;
   color: var(--text-muted);
   font-variant-numeric: tabular-nums;
 }
@@ -618,7 +442,6 @@
 
 .posdash-section-grid {
   display: grid;
-  gap: 14px;
   min-width: 0;
 }
 
@@ -635,9 +458,6 @@
   flex-direction: column;
   background: var(--bg-dark-800);
   border: 1px solid var(--border-color);
-  border-radius: var(--radius-md);
-  padding: 16px 18px;
-  box-shadow: var(--shadow-card);
   min-width: 0;
 }
 
@@ -647,15 +467,12 @@
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 6px 12px;
-  margin-bottom: 14px;
 }
 
 .posdash-card-title {
   display: flex;
   align-items: center;
-  gap: 9px;
   margin: 0;
-  font-size: 14px;
   font-weight: 650;
   color: var(--text-primary);
   letter-spacing: -0.01em;
@@ -678,20 +495,11 @@
   --icon-tone: var(--accent-orange);
 }
 
-.posdash-card-icon.cyan {
-  --icon-tone: #22b8cf;
-}
-
 .posdash-card-icon.green {
   --icon-tone: var(--accent-green);
 }
 
-.posdash-card-icon.violet {
-  --icon-tone: #8b7cf6;
-}
-
 .posdash-card-extra {
-  font-size: 11.5px;
   color: var(--text-muted);
 }
 
@@ -757,7 +565,6 @@
 .posdash-chart-axis {
   fill: var(--text-muted);
   font-family: var(--font-mono);
-  font-size: 10.5px;
 }
 
 .posdash-chart-crosshair {
@@ -826,9 +633,6 @@
 .posdash-chart-summary {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 8px;
-  padding-top: 12px;
-  margin-top: 10px;
   border-top: 1px dashed var(--border-color);
 }
 
@@ -840,14 +644,10 @@
 }
 
 .posdash-summary-label {
-  font-size: 10.5px;
   color: var(--text-muted);
 }
 
 .posdash-summary-val {
-  font-size: 13px;
-  font-weight: 600;
-  font-family: var(--font-mono, monospace);
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -874,9 +674,7 @@
 .posdash-symbol-list {
   display: flex;
   flex-direction: column;
-  gap: 8px;
   overflow-y: auto;
-  max-height: 340px;
   margin-right: -6px;
   padding-right: 6px;
 }
@@ -884,16 +682,7 @@
 .posdash-tag-card {
   display: flex;
   flex-direction: column;
-  padding: 11px 13px;
-  background: var(--bg-dark-700);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-sm);
-  gap: 7px;
   transition: border-color 0.15s ease;
-}
-
-.posdash-tag-card:hover {
-  border-color: var(--border-active);
 }
 
 .posdash-tag-card-top {
@@ -919,7 +708,6 @@
 
 .posdash-tag-title {
   overflow: hidden;
-  font-size: 12.5px;
   font-weight: 600;
   color: var(--text-primary);
   text-overflow: ellipsis;
@@ -928,10 +716,7 @@
 
 .posdash-tag-count-badge {
   flex-shrink: 0;
-  font-size: 10.5px;
   color: var(--text-muted);
-  background: var(--bg-dark-800);
-  padding: 1px 7px;
   border-radius: 999px;
 }
 
@@ -944,33 +729,18 @@
   min-width: 0;
 }
 
-.posdash-pf-badge {
-  font-size: 10.5px;
-  font-family: var(--font-mono, monospace);
-  font-weight: 600;
-  padding: 1px 7px;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--accent-orange) 12%, transparent);
-  color: var(--accent-orange);
-}
-
 .posdash-tag-pnl-val {
-  font-size: 13px;
-  font-weight: 600;
-  font-family: var(--font-mono, monospace);
   white-space: nowrap;
 }
 
 .posdash-tag-pnl-val small {
   color: var(--text-muted);
-  font-size: 10px;
   font-weight: 500;
 }
 
 .posdash-dual-track {
   display: flex;
   gap: 2px;
-  height: 5px;
   width: 100%;
   border-radius: 999px;
   overflow: hidden;
@@ -993,13 +763,11 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  font-size: 11px;
   color: var(--text-muted);
 }
 
 .posdash-tag-card-bottom strong {
   color: var(--text-secondary);
-  font-family: var(--font-mono);
 }
 
 .posdash-tag-winloss-split {
@@ -1030,17 +798,8 @@
   position: relative;
   display: flex;
   align-items: center;
-  min-height: 44px;
-  padding: 9px 13px;
-  background: var(--bg-dark-700);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-sm);
   overflow: hidden;
   transition: border-color 0.15s ease;
-}
-
-.posdash-symbol-card:hover {
-  border-color: var(--border-active);
 }
 
 .posdash-symbol-ambient-bar {
@@ -1053,12 +812,10 @@
 }
 
 .posdash-symbol-ambient-bar.profit {
-  background: linear-gradient(90deg, color-mix(in srgb, var(--accent-green) 18%, transparent), color-mix(in srgb, var(--accent-green) 6%, transparent));
   box-shadow: inset 2px 0 var(--accent-green);
 }
 
 .posdash-symbol-ambient-bar.loss {
-  background: linear-gradient(90deg, color-mix(in srgb, var(--accent-red) 18%, transparent), color-mix(in srgb, var(--accent-red) 6%, transparent));
   box-shadow: inset 2px 0 var(--accent-red);
 }
 
@@ -1090,39 +847,13 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 22px;
-  height: 22px;
   flex-shrink: 0;
-  border-radius: 7px;
-  font-size: 11px;
   font-weight: 700;
   font-family: var(--font-mono, monospace);
 }
 
-.posdash-rank-medal.gold {
-  background: linear-gradient(140deg, #fcd34d, #f59e0b);
-  color: #5b3207;
-}
-
-.posdash-rank-medal.silver {
-  background: linear-gradient(140deg, #e2e8f0, #94a3b8);
-  color: #1e293b;
-}
-
-.posdash-rank-medal.bronze {
-  background: linear-gradient(140deg, #f3b37a, #c2702d);
-  color: #fff;
-}
-
-.posdash-rank-medal.normal {
-  background: var(--bg-dark-800);
-  color: var(--text-muted);
-  box-shadow: inset 0 0 0 1px var(--border-color);
-}
-
 .posdash-symbol-ticker {
   font-family: var(--font-mono);
-  font-size: 12.5px;
   font-weight: 600;
   color: var(--text-primary);
   letter-spacing: -0.01em;
@@ -1130,16 +861,12 @@
 
 .posdash-symbol-meta-pill {
   overflow: hidden;
-  font-size: 11px;
   color: var(--text-muted);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .posdash-symbol-pnl-val {
-  font-size: 13px;
-  font-weight: 600;
-  font-family: var(--font-mono, monospace);
   white-space: nowrap;
 }
 
@@ -1191,7 +918,6 @@
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(360px, 1fr));
   align-content: start;
-  gap: 12px;
   overflow-y: auto;
   max-height: 620px;
   margin-right: -6px;
@@ -1241,9 +967,6 @@
   flex-direction: column;
   background: var(--bg-dark-700);
   border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-sm);
-  padding: 12px 14px;
-  gap: 9px;
   transition: border-color 0.15s ease, box-shadow 0.15s ease;
 }
 
@@ -1276,7 +999,6 @@
 
 .posdash-journal-symbol {
   font-family: var(--font-mono);
-  font-size: 13px;
   font-weight: 600;
   color: var(--text-primary);
 }
@@ -1292,9 +1014,7 @@
 }
 
 .posdash-journal-pnl-num {
-  font-size: 13px;
   font-weight: 600;
-  font-family: var(--font-mono, monospace);
   white-space: nowrap;
 }
 
@@ -1302,7 +1022,6 @@
   flex: 1;
   background: var(--bg-dark-800);
   border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-sm);
   padding: 9px 11px;
   cursor: text;
   transition: border-color 0.15s ease;
@@ -1696,10 +1415,6 @@
   font-size: 12px;
 }
 
-.posdash-kpi-icon-wrap {
-  display: none;
-}
-
 .posdash-kpi-value {
   margin-bottom: 12px;
   font-family: var(--font-family);
@@ -1954,11 +1669,6 @@
   font-size: 11px;
 }
 
-.posdash-pf-badge {
-  font-family: var(--font-family);
-  font-size: 11px;
-}
-
 .posdash-dual-track {
   height: 4px;
 }
@@ -2114,72 +1824,127 @@
    仅在两个看板视图内覆盖设计变量，不影响 K 线视图。
    ============================================================ */
 
-.app-shell:has(.posrev-dashboard-pane) {
-  --bg-dark-900: #0c1110;
-  --bg-dark-800: #131a18;
-  --bg-dark-700: #1a2320;
-  --bg-dark-600: #24302b;
-
-  --border-color: #22302b;
-  --border-active: #3a5047;
-  --border-subtle: #18221f;
-
-  --text-primary: #e9f0ec;
-  --text-secondary: #aebdb5;
-  --text-muted: #7f9289;
-
-  --accent-blue: #3aa88f;
-  --accent-blue-hover: #4fb39a;
-  --accent-green: #39b78f;
-  --accent-red: #e0655f;
-  --accent-orange: #d19a4f;
-
-  --accent-soft: color-mix(in srgb, var(--accent-blue) 14%, transparent);
-  --accent-soft-strong: color-mix(in srgb, var(--accent-blue) 22%, transparent);
-  --accent-line: color-mix(in srgb, var(--accent-blue) 42%, var(--border-color));
-  --focus-ring: 0 0 0 3px color-mix(in srgb, var(--accent-blue) 28%, transparent);
-
-  --surface-elevated: #17211e;
-  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.35);
-}
-
-/* 深色主色用于文字/图标，实心按钮加深以保证白字对比度 */
-.app-shell:has(.posrev-dashboard-pane) .posdash-btn.primary,
-.app-shell:has(.posrev-dashboard-pane) .posdash-btn.primary:hover:not(:disabled),
-.app-shell:has(.posrev-dashboard-pane) .ui-btn-primary,
-.app-shell:has(.posrev-dashboard-pane) .ui-btn-primary:hover:not(:disabled),
-.app-shell:has(.posrev-dashboard-pane) .posrev-invite-cta,
-.app-shell:has(.posrev-dashboard-pane) .posrev-invite-cta:hover {
-  background: color-mix(in srgb, var(--accent-blue) 62%, #041712);
+.posdash-btn.primary,
+.posdash-btn.primary:hover:not(:disabled) {
+  background: var(--accent-solid);
   border-color: transparent;
   color: #fff;
 }
 
-[data-theme='light'] .app-shell:has(.posrev-dashboard-pane) {
-  --bg-dark-900: #f5f1e8;
-  --bg-dark-800: #fffdf8;
-  --bg-dark-700: #f0ebe0;
-  --bg-dark-600: #e4ddd0;
+.posdash-btn.primary:hover:not(:disabled) {
+  background: var(--accent-solid-hover);
+}
 
-  --border-color: #e5dece;
-  --border-active: #c9bfa9;
-  --border-subtle: #eee8da;
+/* Risk summary strip & behavior slice analytics */
+.posdash-risk-strip {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 10px;
+}
 
-  --text-primary: #20231e;
-  --text-secondary: #52584e;
-  --text-muted: #858a7d;
+.posdash-risk-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 14px;
+  border-radius: var(--radius-md, 10px);
+  border: 1px solid var(--border-color);
+  background: var(--bg-dark-800);
+  font-size: 12px;
+}
 
-  --accent-blue: #1f6e5c;
-  --accent-blue-hover: #17584a;
-  --accent-green: #1b7a5d;
-  --accent-red: #be4c44;
-  --accent-orange: #a96a22;
+.posdash-risk-item > span {
+  font-size: 11px;
+  color: var(--text-muted);
+}
 
-  --accent-soft: color-mix(in srgb, var(--accent-blue) 10%, transparent);
-  --accent-soft-strong: color-mix(in srgb, var(--accent-blue) 18%, transparent);
-  --accent-line: color-mix(in srgb, var(--accent-blue) 38%, var(--border-color));
-  --focus-ring: 0 0 0 3px color-mix(in srgb, var(--accent-blue) 24%, transparent);
+.posdash-risk-item > strong {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
 
-  --surface-elevated: #fffdf8;
-  --shadow-card: 0 1px 2px rgba(80, 62, 35, 0.05);
+.posdash-risk-item em {
+  font-style: normal;
+}
+
+.posdash-sort-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+.posdash-sort-tab {
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-dark-900);
+  color: var(--text-secondary);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.posdash-sort-tab.active {
+  background: var(--accent-soft-strong);
+  border-color: var(--accent-line);
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.posdash-behavior-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.posdash-behavior-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.posdash-behavior-row-head {
+  display: grid;
+  grid-template-columns: minmax(110px, 1fr) auto auto;
+  align-items: center;
+  gap: 12px;
+  font-size: 12px;
+}
+
+.posdash-behavior-label {
+  color: var(--text-primary);
+  font-weight: 500;
+}
+
+.posdash-behavior-meta {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.posdash-behavior-pnl {
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  min-width: 110px;
+  text-align: right;
+}
+
+.posdash-behavior-bar-track {
+  height: 6px;
+  border-radius: 999px;
+  background: var(--bg-dark-700);
+  overflow: hidden;
+}
+
+.posdash-behavior-bar-fill {
+  height: 100%;
+  border-radius: 999px;
+}
+
+.posdash-behavior-bar-fill.profit {
+  background: var(--accent-green);
+}
+
+.posdash-behavior-bar-fill.loss {
+  background: var(--accent-red);
 }

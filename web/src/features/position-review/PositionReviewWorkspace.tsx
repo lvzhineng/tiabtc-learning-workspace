@@ -47,6 +47,7 @@ import type {
   PositionReviewState,
   PositionReviewVenues,
   PositionTag,
+  PositionVenue,
   ReviewPosition,
   ReviewVenue,
 } from './position-review-types';
@@ -225,6 +226,7 @@ export function PositionReviewWorkspace({
     gate: false,
   });
   const [syncedAt, setSyncedAt] = useState<string | null>(null);
+  const [syncedAtByVenue, setSyncedAtByVenue] = useState<Partial<Record<PositionVenue, string | null>>>({});
   const [balanceTotal, setBalanceTotal] = useState<number | null>(null);
   const [cfdBalanceTotal, setCfdBalanceTotal] = useState<number | null>(null);
   const [exnessBalance, setExnessBalance] = useState<{ total: number | null; currency: string | null } | null>(null);
@@ -280,7 +282,9 @@ export function PositionReviewWorkspace({
   const [result, setResult] = useState<ResultFilter>(initialUiState.result);
   const [tagFilter, setTagFilter] = useState(initialUiState.tagFilter);
   const [noNote, setNoNote] = useState(initialUiState.noNote);
+  const [hasNote, setHasNote] = useState(initialUiState.hasNote);
   const [noTag, setNoTag] = useState(initialUiState.noTag);
+  const [hasTag, setHasTag] = useState(initialUiState.hasTag);
   const [sortField, setSortField] = useState<SortField>(initialUiState.sortField);
   const [descending, setDescending] = useState(initialUiState.descending);
   const [page, setPage] = useState(initialUiState.page);
@@ -323,7 +327,9 @@ export function PositionReviewWorkspace({
     result,
     tagFilter,
     noNote,
+    hasNote,
     noTag,
+    hasTag,
     sortField,
     descending,
   });
@@ -340,6 +346,7 @@ export function PositionReviewWorkspace({
         exness: Boolean(state.venues?.exness),
       });
       setSyncedAt(state.syncedAt);
+      setSyncedAtByVenue(state.syncedAtByVenue ?? {});
       setBalanceTotal(state.balance?.total ?? null);
       setCfdBalanceTotal(state.balances?.['gate-cfd']?.total ?? null);
       setExnessBalance(state.balances?.exness ?? null);
@@ -433,6 +440,8 @@ export function PositionReviewWorkspace({
     }
   }, [loading, symbolFilter, symbols, tagFilter, tags]);
 
+  const tagNameById = useMemo(() => new Map(tags.map((tag) => [tag.id, tag.name])), [tags]);
+
   const symbolFilterCandidates = useMemo(() => {
     const query = deferredSearch.trim().toLowerCase();
     const tagId = tagFilter === 'all' ? null : Number(tagFilter);
@@ -452,10 +461,12 @@ export function PositionReviewWorkspace({
       if (result === 'loss' && pnl >= 0) return false;
       if (tagId != null && !item.tagIds.includes(tagId)) return false;
       if (noNote && item.note.trim()) return false;
+      if (hasNote && !item.note.trim()) return false;
       if (noTag && item.tagIds.length > 0) return false;
+      if (hasTag && item.tagIds.length === 0) return false;
       if (query) {
         const tagNames = item.tagIds
-          .map((id) => tags.find((tag) => tag.id === id)?.name || '')
+          .map((id) => tagNameById.get(id) || '')
           .join(' ');
         const haystack = `${item.chartSymbol} ${item.unifiedSymbol} ${item.venue} ${item.note} ${tagNames}`.toLowerCase();
         if (!haystack.includes(query)) return false;
@@ -463,8 +474,8 @@ export function PositionReviewWorkspace({
       return true;
     });
   }, [
-    dateRange, deferredSearch, noNote, noTag, positions, result, side,
-    status, tagFilter, tags, venueFilter,
+    dateRange, deferredSearch, hasNote, hasTag, noNote, noTag, positions, result, side,
+    status, tagFilter, tagNameById, venueFilter,
   ]);
 
   const symbolOptions = useMemo(
@@ -485,8 +496,20 @@ export function PositionReviewWorkspace({
       .map(summarizeReviewRow);
     next.sort((left, right) => {
       if (Boolean(left.openCount) !== Boolean(right.openCount)) return left.openCount ? -1 : 1;
-      const leftValue = sortField === 'netPnl' ? left.pnl : left.entryTimeMs;
-      const rightValue = sortField === 'netPnl' ? right.pnl : right.entryTimeMs;
+      const rowSortValue = (row: PositionReviewRow): number => {
+        if (sortField === 'netPnl') return row.pnl;
+        if (sortField === 'roi') {
+          const roi = calculatePositionRoi(row.members[0]);
+          return roi ?? (descending ? Number.NEGATIVE_INFINITY : Number.POSITIVE_INFINITY);
+        }
+        if (sortField === 'duration') {
+          const end = row.exitTimeMs ?? Date.now();
+          return Math.max(0, end - row.entryTimeMs);
+        }
+        return row.entryTimeMs;
+      };
+      const leftValue = rowSortValue(left);
+      const rightValue = rowSortValue(right);
       return descending ? rightValue - leftValue : leftValue - rightValue;
     });
     return next;
@@ -528,7 +551,7 @@ export function PositionReviewWorkspace({
 
   useEffect(() => {
     writeLocalUiState(POSITION_REVIEW_UI_STORAGE_KEY, {
-      search,
+      search: deferredSearch,
       dateRange,
       dateRangeVersion: 2,
       symbolFilter,
@@ -538,7 +561,9 @@ export function PositionReviewWorkspace({
       result,
       tagFilter,
       noNote,
+      hasNote,
       noTag,
+      hasTag,
       sortField,
       descending,
       page,
@@ -554,12 +579,14 @@ export function PositionReviewWorkspace({
   }, [
     autoTimeframe,
     dateRange,
+    deferredSearch,
     descending,
+    hasNote,
+    hasTag,
     noNote,
     noTag,
     page,
     result,
-    search,
     selectedId,
     showMoreFilters,
     sessionBands,
@@ -620,7 +647,9 @@ export function PositionReviewWorkspace({
       setResult('all');
       setTagFilter('all');
       setNoNote(false);
+      setHasNote(false);
       setNoTag(false);
+      setHasTag(false);
     }
     setSelectedId(positionId);
     setViewMode('chart');
@@ -717,21 +746,33 @@ export function PositionReviewWorkspace({
     }
   }, []);
 
-  const handleSync = useCallback(async () => {
+  const handleSync = useCallback(async (options?: { venue?: PositionVenue; full?: boolean }) => {
+    const safeOptions =
+      options && (typeof options.venue === 'string' || typeof options.full === 'boolean')
+        ? {
+            ...(typeof options.venue === 'string' ? { venue: options.venue } : {}),
+            ...(typeof options.full === 'boolean' ? { full: options.full } : {}),
+          }
+        : undefined;
     setSyncing(true);
     setError(null);
     try {
-      const state = await syncPositionReview();
+      const state = await syncPositionReview(safeOptions);
       applyState(state);
       const warning = typeof state.warning === 'string' ? state.warning.trim() : '';
+      const scopeLabel = safeOptions?.venue
+        ? venueLabel(safeOptions.venue)
+        : safeOptions?.full
+          ? '全量重拉'
+          : '增量同步';
       if (warning) {
         setError(warning);
         toast.warning(
-          `同步有提示，已保留 ${state.positions.length} 笔仓位。${warning}`,
+          `${scopeLabel}有提示，已保留 ${state.positions.length} 笔仓位。${warning}`,
           6000
         );
       } else {
-        toast.success(`同步完成，共获取 ${state.positions.length} 笔仓位`);
+        toast.success(`${scopeLabel}完成，共获取 ${state.positions.length} 笔仓位`);
       }
     } catch (cause) {
       const errMsg = cause instanceof Error ? cause.message : '同步失败';
@@ -805,14 +846,40 @@ export function PositionReviewWorkspace({
     );
   }, []);
 
+  const hasActiveFilters = Boolean(
+    search.trim() ||
+    dateRange !== '7d' ||
+    symbolFilter !== 'all' ||
+    venueFilter !== 'all' ||
+    side !== 'all' ||
+    status !== 'all' ||
+    result !== 'all' ||
+    tagFilter !== 'all' ||
+    noNote ||
+    hasNote ||
+    noTag ||
+    hasTag
+  );
+
+  const handleResetFilters = useCallback(() => {
+    setSearch('');
+    setDateRange('7d');
+    setSymbolFilter('all');
+    setVenueFilter('all');
+    setSide('all');
+    setStatus('all');
+    setResult('all');
+    setTagFilter('all');
+    setNoNote(false);
+    setHasNote(false);
+    setNoTag(false);
+    setHasTag(false);
+  }, []);
+
   const handleOpenAccounts = useCallback(() => setShowAccounts(true), []);
   const handleCloseAccounts = useCallback(() => setShowAccounts(false), []);
   const handleToggleMoreFilters = useCallback(
     () => setShowMoreFilters((value) => !value),
-    []
-  );
-  const handleToggleWeekendBands = useCallback(
-    () => setShowWeekendBands((value) => !value),
     []
   );
   const handleToggleOtherPositions = useCallback(
@@ -901,8 +968,12 @@ export function PositionReviewWorkspace({
           onStatusChange={setStatus}
           noNote={noNote}
           onNoNoteChange={setNoNote}
+          hasNote={hasNote}
+          onHasNoteChange={setHasNote}
           noTag={noTag}
           onNoTagChange={setNoTag}
+          hasTag={hasTag}
+          onHasTagChange={setHasTag}
           venueFilter={venueFilter}
           onVenueFilterChange={setVenueFilter}
           dateRange={dateRange}
@@ -919,10 +990,8 @@ export function PositionReviewWorkspace({
           tagFilter={tagFilter}
           onTagFilterChange={setTagFilter}
           tags={tags}
-          sessionBands={sessionBands}
-          onSessionBandsChange={setSessionBands}
-          showWeekendBands={showWeekendBands}
-          onToggleWeekendBands={handleToggleWeekendBands}
+          hasActiveFilters={hasActiveFilters}
+          onResetFilters={handleResetFilters}
         />
 
         {exnessImport?.warning && (
@@ -998,13 +1067,56 @@ export function PositionReviewWorkspace({
       </aside>
 
       <PositionAccountDrawer open={showAccounts} onClose={handleCloseAccounts}
-        busy={savingVenue !== null || exnessConnecting || auditingCache || checkingFiles}>
+        busy={savingVenue !== null || exnessConnecting || auditingCache || checkingFiles || syncing}>
         <div className="posrev-account-overview">
           <p>{syncedAt ? `上次同步 ${formatShanghaiTime(Date.parse(syncedAt))}` : '尚未同步账户'}</p>
-          {isSyncStale && <p className="posrev-account-notice">上次同步超过24小时，可关闭此面板后手动同步。</p>}
+          {isSyncStale && <p className="posrev-account-notice">上次同步超过24小时，建议手动同步最新仓位。</p>}
           {balanceTotal != null && <span>永续账户权益 · {formatNumber(balanceTotal)} USDT</span>}
           {cfdBalanceTotal != null && <span>Gate CFD 权益 · {formatNumber(cfdBalanceTotal)} USD</span>}
           {exnessBalance?.total != null && <span>Exness 权益 · {formatNumber(exnessBalance.total)} {exnessBalance.currency || '未标注币种'}</span>}
+          {configured && (
+            <div className="posrev-venue-sync-panel">
+              <div className="posrev-venue-sync-actions">
+                <button
+                  type="button"
+                  disabled={syncing}
+                  onClick={() => void handleSync()}
+                >
+                  <RefreshCw size={12} /> {syncing ? '同步中…' : '快速增量同步全部'}
+                </button>
+                <button
+                  type="button"
+                  disabled={syncing}
+                  onClick={() => void handleSync({ full: true })}
+                  title="重拉各平台完整历史窗口（永续 90 天 / CFD 30 天）"
+                >
+                  全量重拉（90天）
+                </button>
+              </div>
+              <div className="posrev-venue-sync-rows">
+                {(['bitget', 'gate', 'gate-cfd', 'exness'] as PositionVenue[])
+                  .filter((venue) => Boolean(venues[venue]))
+                  .map((venue) => {
+                    const last = syncedAtByVenue[venue];
+                    return (
+                      <div key={venue} className="posrev-venue-sync-row">
+                        <span>
+                          <strong>{venueLabel(venue)}</strong> ·{' '}
+                          {last ? formatShanghaiTime(Date.parse(last)) : '未同步'}
+                        </span>
+                        <button
+                          type="button"
+                          disabled={syncing}
+                          onClick={() => void handleSync({ venue })}
+                        >
+                          单所同步
+                        </button>
+                      </div>
+                    );
+                  })}
+              </div>
+            </div>
+          )}
           <small title={EXNESS_USD_STATISTICS_HINT}>统计口径：Exness USD 与 USDT 按 1:1 合并。</small>
         </div>
         <details ref={exnessDetailsRef} className="posrev-account-section">

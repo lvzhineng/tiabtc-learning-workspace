@@ -1,19 +1,24 @@
 import { useEffect, useState } from 'react';
-import { Settings, X } from 'lucide-react';
+import { Globe, LayoutTemplate, Settings, Wifi, X } from 'lucide-react';
 import {
   AFFILIATE_DISCLOSURE,
   fetchWorkspaceSettings,
   saveInviteUrls,
+  saveProxySetting,
+  testProxySetting,
   type InviteSettings,
 } from '@/api/workspace-settings-api';
 import { toast } from '@/ui/feedback/toast';
 import { PerformancePanel } from './PerformancePanel';
+import { StorageBackupPanel } from './StorageBackupPanel';
 import '@/styles/shortcut-modal.css';
 import '@/styles/settings-modal.css';
 
 interface SettingsModalProps {
   isOpen: boolean;
   onClose: () => void;
+  pinnedHeader?: boolean;
+  onTogglePinnedHeader?: (pinned: boolean) => void;
 }
 
 const EMPTY_INVITES: InviteSettings = {
@@ -23,9 +28,17 @@ const EMPTY_INVITES: InviteSettings = {
   bitgetConfigured: false,
 };
 
-export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
+export function SettingsModal({
+  isOpen,
+  onClose,
+  pinnedHeader = false,
+  onTogglePinnedHeader,
+}: SettingsModalProps) {
   const [gate, setGate] = useState('');
   const [bitget, setBitget] = useState('');
+  const [proxyUrl, setProxyUrl] = useState('');
+  const [effectiveProxy, setEffectiveProxy] = useState('');
+  const [testingProxy, setTestingProxy] = useState(false);
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
 
@@ -52,6 +65,8 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
         if (!active) return;
         setGate(settings.invites.gate || '');
         setBitget(settings.invites.bitget || '');
+        setProxyUrl(settings.proxy?.url || '');
+        setEffectiveProxy(settings.proxy?.effectiveUrl || '');
       })
       .catch((cause) => {
         if (!active) return;
@@ -74,18 +89,38 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
     if (saving) return;
     setSaving(true);
     try {
-      const settings = await saveInviteUrls({
+      await saveInviteUrls({
         gate: gate.trim(),
         bitget: bitget.trim(),
       });
-      setGate(settings.invites.gate || '');
-      setBitget(settings.invites.bitget || '');
-      toast.success('邀请链接已保存');
+      const latest = await saveProxySetting(proxyUrl.trim());
+      setGate(latest.invites.gate || '');
+      setBitget(latest.invites.bitget || '');
+      setProxyUrl(latest.proxy?.url || '');
+      setEffectiveProxy(latest.proxy?.effectiveUrl || '');
+      toast.success('设置已保存并立即生效');
     } catch (cause) {
-      const errMsg = cause instanceof Error ? cause.message : '保存邀请链接失败';
+      const errMsg = cause instanceof Error ? cause.message : '保存设置失败';
       toast.error(errMsg);
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleTestProxy = async () => {
+    if (testingProxy) return;
+    setTestingProxy(true);
+    try {
+      const result = await testProxySetting(proxyUrl.trim());
+      if (result.ok) {
+        toast.success(`网络连通正常（${result.latencyMs}ms · ${result.proxyUsed}）`);
+      } else {
+        toast.error(result.error || '代理连通性测试失败');
+      }
+    } catch (cause) {
+      toast.error(cause instanceof Error ? cause.message : '测试失败');
+    } finally {
+      setTestingProxy(false);
     }
   };
 
@@ -109,6 +144,56 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
         </header>
 
         <div className="shortcut-modal-body settings-modal-body">
+          {onTogglePinnedHeader ? (
+            <section className="settings-section">
+              <h4>
+                <LayoutTemplate size={14} /> 界面偏好
+              </h4>
+              <label className="settings-toggle-row">
+                <span>固定顶部导航栏（关闭自动隐藏，避免误触浏览器标签栏）</span>
+                <input
+                  type="checkbox"
+                  checked={pinnedHeader}
+                  onChange={(e) => onTogglePinnedHeader(e.target.checked)}
+                />
+              </label>
+            </section>
+          ) : null}
+
+          <section className="settings-section">
+            <h4>
+              <Globe size={14} /> 网络代理
+            </h4>
+            <p className="settings-hint">
+              支持 <code>http://</code>、<code>https://</code>、<code>socks5://</code>、
+              <code>socks5h://</code>。保存后立即对全部行情与交易所接口生效；留空则自动沿用环境变量或系统代理。
+            </p>
+            <label className="settings-field">
+              <span>代理地址</span>
+              <div className="settings-proxy-row">
+                <input
+                  className="ui-input"
+                  value={proxyUrl}
+                  onChange={(e) => setProxyUrl(e.target.value)}
+                  placeholder="例如 http://127.0.0.1:7890（留空走系统代理）"
+                  spellCheck={false}
+                  disabled={loading || saving || testingProxy}
+                />
+                <button
+                  type="button"
+                  className="settings-inline-btn"
+                  onClick={() => void handleTestProxy()}
+                  disabled={loading || saving || testingProxy}
+                >
+                  <Wifi size={12} /> {testingProxy ? '测试中…' : '测试连通'}
+                </button>
+              </div>
+            </label>
+            <p className="settings-hint">
+              当前生效：{effectiveProxy ? <code>{effectiveProxy}</code> : '直连 / 未检测到代理'}
+            </p>
+          </section>
+
           <section className="settings-section">
             <h4>交易所邀请链接</h4>
             <p className="settings-disclosure">{AFFILIATE_DISCLOSURE}</p>
@@ -147,6 +232,7 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
               </p>
             ) : null}
           </section>
+          <StorageBackupPanel />
           <PerformancePanel />
         </div>
 

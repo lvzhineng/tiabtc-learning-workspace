@@ -100,6 +100,7 @@ export function BitlangTradeWorkspace({
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || document.querySelector('[aria-modal="true"]')) return;
       if (e.key === '[') {
         const target = e.target as HTMLElement | null;
         if (
@@ -246,6 +247,8 @@ export function BitlangTradeWorkspace({
     [annotatedTrades]
   );
 
+  const tagNameById = useMemo(() => new Map(tags.map((tag) => [tag.id, tag.name])), [tags]);
+
   const symbolFilterCandidates = useMemo(() => {
     const keyword = deferredSearch.trim().toLowerCase();
     const holdingMinutesThreshold = Number(minimumHoldingMinutes);
@@ -273,7 +276,7 @@ export function BitlangTradeWorkspace({
         if (noTag && trade.tagIds.length > 0) return false;
         if (!keyword) return true;
         const tagNames = trade.tagIds
-          .map((id) => tags.find((tag) => tag.id === id)?.name || '')
+          .map((id) => tagNameById.get(id) || '')
           .join(' ');
         return `${trade.sequence} ${trade.instrument} ${trade.sourceNote} ${trade.note} ${tagNames}`
           .toLowerCase()
@@ -290,7 +293,7 @@ export function BitlangTradeWorkspace({
     result,
     snapshotEndMs,
     tagFilter,
-    tags,
+    tagNameById,
   ]);
 
   const instrumentOptions = useMemo(
@@ -364,7 +367,7 @@ export function BitlangTradeWorkspace({
 
   useEffect(() => {
     writeLocalUiState(BITLANG_UI_STORAGE_KEY, {
-      search,
+      search: deferredSearch,
       instrument,
       direction,
       result,
@@ -388,6 +391,7 @@ export function BitlangTradeWorkspace({
   }, [
     autoTimeframe,
     dateRange,
+    deferredSearch,
     descending,
     direction,
     instrument,
@@ -396,7 +400,6 @@ export function BitlangTradeWorkspace({
     noTag,
     page,
     result,
-    search,
     selectedId,
     showMoreFilters,
     sessionBands,
@@ -924,7 +927,6 @@ export function BitlangTradeWorkspace({
 
               <BitlangTradeChart
                 tagNames={selectedTagNames}
-                key={`${selectedTrade.id}:${bybitSymbol(selectedTrade.instrument)}:${effectiveTimeframe}`}
                 trade={selectedTrade}
                 symbolTrades={symbolTrades}
                 showOtherTrades={showOtherTrades}

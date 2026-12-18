@@ -147,8 +147,9 @@ def read_exness_fills(connection, positions):
 
 
 class ExnessImporter:
-    def __init__(self, directory, database, database_lock, upsert_position, enabled=lambda: True):
+    def __init__(self, directory, database, database_lock, upsert_position, enabled=lambda: True, read_database=None):
         self.directory, self.database = directory, database
+        self.read_database = read_database or database
         self.database_lock, self.upsert_position = database_lock, upsert_position
         self.enabled = enabled
         self.lock = threading.Lock()
@@ -190,7 +191,7 @@ class ExnessImporter:
                     if (path.stat().st_mtime_ns, path.stat().st_size) != (stat.st_mtime_ns, stat.st_size):
                         continue
                     digest = hashlib.sha256(content).hexdigest()
-                    with self.database_lock, self.database() as connection:
+                    with self.read_database() as connection:
                         existing = connection.execute("SELECT digest FROM exness_import_files WHERE path=?", (path.name,)).fetchone()
                     if existing and existing["digest"] == digest:
                         self.file_fingerprints[path.name] = fingerprint
@@ -206,7 +207,7 @@ class ExnessImporter:
                     warnings.append(f"{path.name}：{error}")
             if len(files) > 1000:
                 warnings.append("目录超过1000个CSV文件，本次只检查前1000个")
-            with self.database_lock, self.database() as connection:
+            with self.read_database() as connection:
                 position_count = connection.execute("SELECT COUNT(*) FROM exchange_positions WHERE venue='exness'").fetchone()[0]
                 leg_count = connection.execute("SELECT COUNT(*) FROM exness_trade_legs").fetchone()[0]
                 imported_at = connection.execute("SELECT MAX(imported_at) FROM exness_import_files").fetchone()[0]

@@ -345,57 +345,86 @@ export const BitlangTradeChart = memo(function BitlangTradeChart({
     [events, trade.id, timeframe, displayedCandles, displayedPricePrecision, showOtherLabels]
   );
 
+  const focusRangeMs = useMemo(
+    () =>
+      contextReady && displayedCandles.length > 0
+        ? clipTradeFocusRange(entryTimeMs, exitTimeMs, displayedCandles, timeframe)
+        : null,
+    [contextReady, displayedCandles, entryTimeMs, exitTimeMs, timeframe]
+  );
+
+  const handleViewportAnchorChange = useCallback((_: number, visibleSpan: number) => {
+    const zoomed = visibleSpan <= 35;
+    setShowOtherLabels((prev) => (prev === zoomed ? prev : zoomed));
+  }, []);
+
+  const hasCandles = displayedCandles.length > 0;
+  const toolbarActions = useMemo(
+    () => (
+      <div className="posrev-chart-controls posrev-chart-overlay-actions">
+        {symbolTrades.length > 1 && (
+          <button
+            type="button"
+            className={`posrev-copy-chart ${showOtherTrades ? 'active' : ''}`}
+            onClick={onToggleOtherTrades}
+            aria-pressed={showOtherTrades}
+            title={`${showOtherTrades ? '隐藏' : '显示'} ${symbol} 的其他 ${symbolTrades.length - 1} 笔交易（不受列表筛选影响）`}
+          >
+            {showOtherTrades ? <Eye size={14} /> : <EyeOff size={14} />}
+            <span>{showOtherTrades ? '隐藏其他交易' : '显示其他交易'}</span>
+          </button>
+        )}
+        {hasCandles && !chartLoading && (
+          <div className="posrev-venue-badge" title={offsetTitle}>{candleVenueLabel('bybit')}{offsetLabel}</div>
+        )}
+        <button
+          type="button"
+          className="posrev-copy-chart"
+          onClick={copyChart}
+          disabled={copyingChart || !hasCandles}
+          title="复制 K 线图到剪贴板"
+        >
+          {copyingChart ? <RefreshCw size={14} className="spin" /> : <Copy size={14} />}
+          <span>{copyingChart ? '复制中' : '复制图表'}</span>
+        </button>
+        <button type="button" className="posrev-copy-chart posrev-export-card" onClick={() => void exportCard()}
+          disabled={exportingCard || copyingChart || !hasCandles}>
+          {exportingCard ? '导出中…' : '导出复盘卡片'}
+        </button>
+      </div>
+    ),
+    [
+      chartLoading,
+      copyChart,
+      copyingChart,
+      exportCard,
+      exportingCard,
+      hasCandles,
+      offsetLabel,
+      offsetTitle,
+      onToggleOtherTrades,
+      showOtherTrades,
+      symbol,
+      symbolTrades.length,
+    ]
+  );
+
   return (
     <div ref={chartRootRef} className="bitlang-chart">
       <ChartCanvas
         key={drawingWorkspace.key}
-        toolbarActions={<>
-          <div className="posrev-chart-controls posrev-chart-overlay-actions">
-          {symbolTrades.length > 1 && (
-            <button
-              type="button"
-              className={`posrev-copy-chart ${showOtherTrades ? 'active' : ''}`}
-              onClick={onToggleOtherTrades}
-              aria-pressed={showOtherTrades}
-              title={`${showOtherTrades ? '隐藏' : '显示'} ${symbol} 的其他 ${symbolTrades.length - 1} 笔交易（不受列表筛选影响）`}
-            >
-              {showOtherTrades ? <Eye size={14} /> : <EyeOff size={14} />}
-              <span>{showOtherTrades ? '隐藏其他交易' : '显示其他交易'}</span>
-            </button>
-          )}
-          {displayedCandles.length > 0 && !chartLoading && (
-            <div className="posrev-venue-badge" title={offsetTitle}>{candleVenueLabel('bybit')}{offsetLabel}</div>
-          )}
-          <button
-            type="button"
-            className="posrev-copy-chart"
-            onClick={copyChart}
-            disabled={copyingChart || displayedCandles.length === 0}
-            title="复制 K 线图到剪贴板"
-          >
-            {copyingChart ? <RefreshCw size={14} className="spin" /> : <Copy size={14} />}
-            <span>{copyingChart ? '复制中' : '复制图表'}</span>
-          </button>
-          <button type="button" className="posrev-copy-chart posrev-export-card" onClick={() => void exportCard()}
-            disabled={exportingCard || copyingChart || displayedCandles.length === 0}>
-            {exportingCard ? '导出中…' : '导出复盘卡片'}
-          </button>
-          </div>
-        </>}
+        toolbarActions={toolbarActions}
         indicatorScope="bitlang"
         candles={displayedCandles}
         symbol={symbol}
         interval={timeframe}
+        pricePrecision={displayedPricePrecision}
         viewportContextKey={chartContextKey}
         themeMode={themeMode}
         systemMarkers={markers}
         tradePricePoints={pricePoints}
-        onViewportAnchorChange={(_, visibleSpan) => setShowOtherLabels(visibleSpan <= 35)}
-        focusRangeMs={
-          contextReady && displayedCandles.length > 0
-            ? clipTradeFocusRange(entryTimeMs, exitTimeMs, displayedCandles, timeframe)
-            : null
-        }
+        onViewportAnchorChange={handleViewportAnchorChange}
+        focusRangeMs={focusRangeMs}
         focusRevision={focusRevision}
         onCrosshairMove={setHoveredCandle}
         onLoadEarlier={loadEarlier}

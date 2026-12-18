@@ -7,6 +7,8 @@ from urllib.request import getproxies
 
 import ccxt
 
+import workspace_config
+
 
 CCXT_TIMEFRAMES = {
     "1": "1m",
@@ -33,7 +35,9 @@ class CcxtBybitMarketDataProvider:
             },
         }
         proxy = (
-            os.environ.get("HTTPS_PROXY")
+            workspace_config.get_runtime_proxy()
+            or os.environ.get("TIA_PROXY_URL")
+            or os.environ.get("HTTPS_PROXY")
             or os.environ.get("https_proxy")
             or os.environ.get("HTTP_PROXY")
             or os.environ.get("http_proxy")
@@ -42,7 +46,10 @@ class CcxtBybitMarketDataProvider:
             system_proxies = getproxies()
             proxy = system_proxies.get("https") or system_proxies.get("http")
         if proxy:
-            config["httpsProxy"] = proxy
+            if str(proxy).lower().startswith(("socks5://", "socks5h://")):
+                config["socksProxy"] = proxy
+            else:
+                config["httpsProxy"] = proxy
 
         self.exchange = ccxt.bybit(config)
         self.request_lock = threading.RLock()
@@ -51,6 +58,19 @@ class CcxtBybitMarketDataProvider:
         self._perpetual_catalog_loaded_at = 0.0
         self._catalog_refreshing = False
         self._catalog_refresh_attempted_at = 0.0
+
+    def apply_proxy(self, proxy_url=None):
+        effective = workspace_config.effective_proxy_url(getproxies) if not proxy_url else str(proxy_url).strip()
+        with self.request_lock:
+            self.exchange.proxies = None
+            self.exchange.httpProxy = None
+            self.exchange.httpsProxy = None
+            self.exchange.socksProxy = None
+            if effective:
+                if effective.lower().startswith(("socks5://", "socks5h://")):
+                    self.exchange.socksProxy = effective
+                else:
+                    self.exchange.httpsProxy = effective
 
     @staticmethod
     def _build_perpetual_catalog(markets):

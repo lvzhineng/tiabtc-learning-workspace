@@ -604,3 +604,132 @@
 }
 .replay-bookmarks { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
 .replay-bookmarks select { max-width: 270px; }
+
+
+/* Free replay launcher & dialog styling */
+.free-replay-trigger-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: var(--control-height);
+  padding: 0 11px;
+  border: 1px solid color-mix(in srgb, var(--accent-orange) 58%, var(--border-color));
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--accent-orange) 10%, var(--bg-dark-700));
+  color: var(--accent-orange);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.free-replay-trigger-btn:hover {
+  background: color-mix(in srgb, var(--accent-orange) 18%, var(--bg-dark-700));
+  border-color: var(--accent-orange);
+}
+
+.free-replay-dialog {
+  width: min(400px, calc(100vw - 32px));
+  padding: 20px;
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-lg);
+  background: var(--surface-elevated);
+  box-shadow: var(--shadow-pop);
+  color: var(--text-primary);
+}
+
+.free-replay-dialog-title {
+  margin: 0 0 8px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.free-replay-dialog-desc {
+  margin: 0 0 16px;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--text-secondary);
+}
+
+.free-replay-field {
+  margin-bottom: 14px;
+}
+
+.free-replay-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.free-replay-label {
+  display: block;
+  margin-bottom: 6px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.free-replay-label-row .free-replay-label {
+  margin-bottom: 0;
+}
+
+.free-replay-presets {
+  display: inline-flex;
+  gap: 4px;
+}
+
+.free-replay-presets button {
+  padding: 2px 7px;
+  border: 1px solid var(--border-color);
+  border-radius: 999px;
+  background: var(--bg-dark-700);
+  color: var(--text-secondary);
+  font-size: 10.5px;
+  cursor: pointer;
+  transition: border-color 0.15s ease, color 0.15s ease;
+}
+
+.free-replay-presets button:hover {
+  border-color: var(--accent-line);
+  color: var(--accent-blue);
+}
+
+.free-replay-input {
+  width: 100%;
+  font-variant-numeric: tabular-nums;
+}
+
+.free-replay-input-accent {
+  border-color: var(--accent-line);
+}
+
+.free-replay-error {
+  margin-top: 7px;
+  color: var(--accent-red);
+  font-size: 12px;
+}
+
+.free-replay-dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 18px;
+}
+
+.free-replay-start-btn {
+  background: var(--accent-orange);
+  border-color: var(--accent-orange);
+  color: #fff;
+  font-weight: 600;
+}
+
+.free-replay-start-btn:hover {
+  background: color-mix(in srgb, var(--accent-orange) 86%, #000);
+  border-color: color-mix(in srgb, var(--accent-orange) 86%, #000);
+  color: #fff;
+}

@@ -31,6 +31,7 @@ export function CfdSymbolPicker({
   loading = false,
   warning,
   onRefresh,
+  openSignal = 0,
 }: {
   symbols: CfdSymbol[];
   value: string;
@@ -38,6 +39,7 @@ export function CfdSymbolPicker({
   loading?: boolean;
   warning?: string | null;
   onRefresh: () => void;
+  openSignal?: number;
 }) {
   const triggerRef = useRef<HTMLButtonElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
@@ -100,6 +102,18 @@ export function CfdSymbolPicker({
     });
   }, [deferredSearch, displayedSymbols, effectiveCategory, favorites]);
 
+  const favoritesSet = useMemo(() => new Set(favorites), [favorites]);
+  const favoriteCount = useMemo(
+    () => displayedSymbols.reduce((count, item) => count + (favoritesSet.has(item.symbol) ? 1 : 0), 0),
+    [displayedSymbols, favoritesSet]
+  );
+
+  useEffect(() => {
+    if (openSignal > 0) {
+      setOpen(true);
+    }
+  }, [openSignal]);
+
   const updatePosition = () => {
     const rect = triggerRef.current?.getBoundingClientRect();
     if (!rect) return;
@@ -127,14 +141,21 @@ export function CfdSymbolPicker({
         setOpen(false);
       }
     };
+    const handleScroll = (event: Event) => {
+      const target = event.target;
+      if (target instanceof Node && panelRef.current?.contains(target)) {
+        return;
+      }
+      updatePosition();
+    };
     document.addEventListener('pointerdown', handlePointerDown);
     window.addEventListener('resize', updatePosition);
-    window.addEventListener('scroll', updatePosition, true);
+    window.addEventListener('scroll', handleScroll, true);
     return () => {
       window.cancelAnimationFrame(focusFrame);
       document.removeEventListener('pointerdown', handlePointerDown);
       window.removeEventListener('resize', updatePosition);
-      window.removeEventListener('scroll', updatePosition, true);
+      window.removeEventListener('scroll', handleScroll, true);
     };
   }, [open]);
 
@@ -250,7 +271,7 @@ export function CfdSymbolPicker({
               className={effectiveCategory === FAVORITES_CATEGORY ? 'active' : ''}
               onClick={() => setCategoryKey(FAVORITES_CATEGORY)}
             >
-              <Star size={12} aria-hidden="true" /> 自选 <span>{displayedSymbols.filter((item) => favorites.includes(item.symbol)).length}</span>
+              <Star size={12} aria-hidden="true" /> 自选 <span>{favoriteCount}</span>
             </button>
             {categories.map((category) => (
               <button
@@ -265,7 +286,7 @@ export function CfdSymbolPicker({
 
           <div className="cfd-symbol-picker-results" role="list" aria-label="Gate CFD 品种">
             {visibleSymbols.map((item) => {
-              const favorite = favorites.includes(item.symbol);
+              const favorite = favoritesSet.has(item.symbol);
               const selected = item.symbol === value;
               return (
                 <div key={item.symbol} className={`cfd-symbol-picker-row${selected ? ' selected' : ''}`} role="listitem">

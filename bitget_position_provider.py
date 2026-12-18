@@ -6,6 +6,7 @@ from urllib.request import getproxies
 
 import ccxt
 
+import workspace_config
 from market_data_provider import CCXT_TIMEFRAMES
 
 
@@ -13,16 +14,7 @@ BITGET_CANDLE_MAX_RANGE_MS = 89 * 24 * 60 * 60 * 1000
 
 
 def https_proxy_url():
-    proxy = (
-        os.environ.get("HTTPS_PROXY")
-        or os.environ.get("https_proxy")
-        or os.environ.get("HTTP_PROXY")
-        or os.environ.get("http_proxy")
-    )
-    if not proxy:
-        system_proxies = getproxies()
-        proxy = system_proxies.get("https") or system_proxies.get("http")
-    return proxy
+    return workspace_config.effective_proxy_url(getproxies) or None
 
 
 def chart_symbol_from_unified(symbol):
@@ -138,7 +130,10 @@ class BitgetUtaPositionProvider:
         }
         proxy = https_proxy_url()
         if proxy:
-            config["httpsProxy"] = proxy
+            if str(proxy).lower().startswith(("socks5://", "socks5h://")):
+                config["socksProxy"] = proxy
+            else:
+                config["httpsProxy"] = proxy
         self.exchange = ccxt.bitget(config)
         self.request_lock = threading.RLock()
 
