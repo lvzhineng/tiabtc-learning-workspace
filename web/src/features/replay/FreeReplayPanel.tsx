@@ -1,57 +1,30 @@
-import { memo, useEffect, useState, useLayoutEffect, useRef } from 'react';
+import { memo, useLayoutEffect } from 'react';
 import type { ReplayState } from './replay-state';
-import { formatDateTimeLocalInput, parseDateTimeInput } from './free-replay-logic';
 import { formatChartTime } from '@/chart/chart-time';
 import type { ReviewTimeframe } from '@/domain/timeframe';
-import {
-  Play,
-  Pause,
-  SkipBack,
-  SkipForward,
-  PlayCircle,
-  XCircle,
-  Clock,
-  Gauge,
-} from 'lucide-react';
+import { XCircle } from 'lucide-react';
 
 interface FreeReplayPanelProps {
   replayState: ReplayState;
   visibleCandleTimeMs?: number;
-  activeSymbol: string;
   activeTimeframe: ReviewTimeframe;
-  onStartReplay: (symbol: string, startTimeMs: number) => void;
   onStartFromCurrentPosition: () => void;
   onStopReplay: () => void;
   onNextBar: () => void;
   onPrevBar: () => void;
   onTogglePlay: () => void;
-  onSetSpeed: (speed: number) => void;
 }
-
-const SPEEDS = [1, 2, 5, 10];
 
 export const FreeReplayPanel = memo(function FreeReplayPanel({
   replayState,
   visibleCandleTimeMs,
-  activeSymbol,
   activeTimeframe,
-  onStartReplay,
   onStartFromCurrentPosition,
   onStopReplay,
   onNextBar,
   onPrevBar,
   onTogglePlay,
-  onSetSpeed,
 }: FreeReplayPanelProps) {
-  // Default start time: 30 days ago
-  const defaultStartTimeMs = Date.now() - 30 * 24 * 60 * 60 * 1000;
-  const [startTimeInput, setStartTimeInput] = useState<string>(
-    formatDateTimeLocalInput(defaultStartTimeMs)
-  );
-  const [startTimeError, setStartTimeError] = useState<string | null>(null);
-  const [showModal, setShowModal] = useState<boolean>(false);
-  const startTimeInputRef = useRef<HTMLInputElement>(null);
-
   // Keyboard Shortcuts Listener
   // The first key after a chart load must see the cursor already on screen.
   useLayoutEffect(() => {
@@ -100,273 +73,50 @@ export const FreeReplayPanel = memo(function FreeReplayPanel({
     onTogglePlay,
   ]);
 
-  useEffect(() => {
-    if (!showModal) return;
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        event.stopPropagation();
-        setShowModal(false);
-      }
-    };
-    window.addEventListener('keydown', handleKeyDown, true);
-    return () => window.removeEventListener('keydown', handleKeyDown, true);
-  }, [showModal]);
-
   if (replayState.status === 'idle') {
-    const applyPresetDays = (days: number) => {
-      setStartTimeInput(formatDateTimeLocalInput(Date.now() - days * 86400 * 1000));
-      setStartTimeError(null);
-    };
-
-    return (
-      <>
-        <button
-          type="button"
-          className="free-replay-trigger-btn"
-          onClick={() => {
-            setStartTimeError(null);
-            setShowModal(true);
-          }}
-        >
-          <PlayCircle size={14} />
-          <span>自由回放</span>
-        </button>
-
-        {showModal && (
-          <div
-            className="free-replay-overlay"
-            role="dialog"
-            aria-modal="true"
-            aria-label="启动自由回放"
-            onClick={() => setShowModal(false)}
-          >
-            <div
-              className="app-card free-replay-dialog"
-              onClick={(event) => event.stopPropagation()}
-            >
-              <h3 className="free-replay-dialog-title">
-                <PlayCircle size={18} color="var(--accent-orange)" />
-                启动自由回放
-              </h3>
-              <p className="free-replay-dialog-desc">
-                选择回放起点时间，系统将隐藏起点之后的全部未来 K 线，供您逐步推演。
-              </p>
-
-              <div className="free-replay-field">
-                <label className="free-replay-label">当前品种</label>
-                <input
-                  type="text"
-                  className="ui-input free-replay-input"
-                  value={activeSymbol}
-                  disabled
-                />
-              </div>
-
-              <div className="free-replay-field">
-                <div className="free-replay-label-row">
-                  <label className="free-replay-label">回放起点时间</label>
-                  <div className="free-replay-presets">
-                    <button type="button" onClick={() => applyPresetDays(3)}>3天前</button>
-                    <button type="button" onClick={() => applyPresetDays(7)}>7天前</button>
-                    <button type="button" onClick={() => applyPresetDays(30)}>30天前</button>
-                    <button type="button" onClick={() => applyPresetDays(90)}>90天前</button>
-                  </div>
-                </div>
-                <input
-                  ref={startTimeInputRef}
-                  type="datetime-local"
-                  className="ui-input free-replay-input free-replay-input-accent"
-                  value={startTimeInput}
-                  max={formatDateTimeLocalInput(Date.now())}
-                  onChange={(e) => {
-                    setStartTimeInput(e.target.value);
-                    setStartTimeError(null);
-                  }}
-                />
-                {startTimeError && (
-                  <div role="alert" className="free-replay-error">
-                    {startTimeError}
-                  </div>
-                )}
-              </div>
-
-              <div className="free-replay-dialog-actions">
-                <button
-                  type="button"
-                  className="ui-btn"
-                  onClick={() => setShowModal(false)}
-                >
-                  取消
-                </button>
-                <button
-                  type="button"
-                  className="ui-btn free-replay-start-btn"
-                  onClick={() => {
-                    // Read the current DOM value as well as React state. This
-                    // closes the small window where a user clears the input
-                    // and immediately submits before the state update commits.
-                    const inputValue =
-                      startTimeInputRef.current?.value ?? startTimeInput;
-                    const parsedMs = parseDateTimeInput(inputValue);
-                    if (parsedMs === null) {
-                      setStartTimeError('请选择有效的回放起点时间');
-                      return;
-                    }
-                    if (parsedMs > Date.now()) {
-                      setStartTimeError('回放起点不能晚于当前时间');
-                      return;
-                    }
-                    onStartReplay(activeSymbol, parsedMs);
-                    setShowModal(false);
-                  }}
-                >
-                  开始回放
-                </button>
-              </div>
-            </div>
-          </div>
-        )}
-      </>
-    );
+    return null;
   }
 
-  // Active Replay Control Bar
-  const activeReplay = replayState;
-  const isPlaying = activeReplay.status === 'playing';
+  const modeLabel =
+    replayState.status === 'playing'
+      ? '播放中'
+      : replayState.status === 'completed'
+        ? '回放完结'
+        : replayState.daySession
+          ? '美股单日复盘'
+          : '自由复盘';
+  const cursorText =
+    visibleCandleTimeMs !== undefined
+      ? `当前 K 线: ${formatChartTime(visibleCandleTimeMs, activeTimeframe)}`
+      : `揭示至: ${formatChartTime(replayState.cursorTimeMs, activeTimeframe)}`;
+  const statusToneClass =
+    replayState.status === 'playing'
+      ? ' is-playing'
+      : replayState.status === 'completed'
+        ? ' is-completed'
+        : '';
 
   return (
-    <div
-      className="free-replay-controls"
-      style={{
-        display: 'flex',
-        alignItems: 'center',
-        gap: '12px',
-        background: 'rgba(255, 152, 0, 0.12)',
-        border: '1px solid var(--accent-orange)',
-        borderRadius: 'var(--radius-sm)',
-        padding: '2px 10px',
-      }}
-    >
-      {/* Status Badge */}
-      <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12px', color: 'var(--accent-orange)', fontWeight: 600 }}>
-        <Clock size={14} />
-        <span>
-          {isPlaying ? '播放中' : activeReplay.status === 'completed' ? '回放完结' : activeReplay.daySession ? '美股单日复盘' : '自由复盘'}
-        </span>
+    <div className="free-replay-controls">
+      <div
+        className={`free-replay-status-pill${statusToneClass}`}
+        role="status"
+        aria-live="polite"
+        title={`${modeLabel} · ${cursorText}（←/→ 步进，空格播放/暂停）`}
+      >
+        <span className="free-replay-status-dot" aria-hidden="true" />
+        <span className="free-replay-mode">{modeLabel}</span>
+        <span className="free-replay-cursor">{cursorText}</span>
       </div>
-
-      {/* Progress Date Display */}
-      <div style={{ fontSize: '12px', fontFamily: 'var(--font-mono)', color: 'var(--text-primary)' }}>
-        {activeReplay.daySession && <span title="纽约交易日；下方揭示时间为北京时间">{activeReplay.daySession.date} · 纽约09:30–16:00 · </span>}
-        {visibleCandleTimeMs === undefined ? '揭示至: ' : '当前 K 线: '}
-        {formatChartTime(visibleCandleTimeMs ?? activeReplay.cursorTimeMs, activeTimeframe)}
-      </div>
-
-      <div style={{ width: '1px', height: '14px', background: 'var(--border-color)' }} />
-
-      {/* Controls: Prev, Play/Pause, Next */}
-      <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
-        <button
-          onClick={onPrevBar}
-          title="上一根 (Left Arrow)"
-          style={{
-            background: 'var(--bg-dark-700)',
-            color: 'var(--text-primary)',
-            border: '1px solid var(--border-color)',
-            borderRadius: 'var(--radius-sm)',
-            padding: '3px 6px',
-            cursor: 'pointer',
-            display: 'flex',
-            alignItems: 'center',
-          }}
-        >
-          <SkipBack size={14} />
-        </button>
-
-        <button
-          onClick={onTogglePlay}
-          disabled={Boolean(activeReplay.daySession && activeReplay.cursorTimeMs >= activeReplay.daySession.toMs)}
-          title={isPlaying ? '暂停 (Space)' : '自动播放 (Space)'}
-          style={{
-            background: isPlaying ? 'var(--accent-orange)' : 'var(--accent-blue)',
-            color: '#fff',
-            border: 'none',
-            borderRadius: 'var(--radius-sm)',
-            padding: '3px 10px',
-            cursor: 'pointer',
-            display: 'flex',
-            alignItems: 'center',
-            gap: '4px',
-            fontWeight: 600,
-            fontSize: '12px',
-          }}
-        >
-          {isPlaying ? <Pause size={14} /> : <Play size={14} />}
-          <span>{isPlaying ? '暂停' : '播放'}</span>
-        </button>
-
-        <button
-          onClick={onNextBar}
-          disabled={Boolean(activeReplay.daySession && activeReplay.cursorTimeMs >= activeReplay.daySession.toMs)}
-          title="下一根 (Right Arrow)"
-          style={{
-            background: 'var(--bg-dark-700)',
-            color: 'var(--text-primary)',
-            border: '1px solid var(--border-color)',
-            borderRadius: 'var(--radius-sm)',
-            padding: '3px 6px',
-            cursor: 'pointer',
-            display: 'flex',
-            alignItems: 'center',
-          }}
-        >
-          <SkipForward size={14} />
-        </button>
-      </div>
-
-      {/* Speed Selector */}
-      <div style={{ display: 'flex', alignItems: 'center', gap: '2px', background: 'var(--bg-dark-800)', padding: '2px', borderRadius: 'var(--radius-sm)' }}>
-        <Gauge size={12} color="var(--text-muted)" style={{ margin: '0 4px' }} />
-        {SPEEDS.map((spd) => {
-          const active = activeReplay.speed === spd;
-          return (
-            <button
-              key={spd}
-              onClick={() => onSetSpeed(spd)}
-              style={{
-                background: active ? 'var(--accent-blue)' : 'transparent',
-                color: active ? '#fff' : 'var(--text-secondary)',
-                border: 'none',
-                borderRadius: 'var(--radius-sm)',
-                padding: '2px 6px',
-                fontSize: '11px',
-                fontWeight: active ? 600 : 400,
-                cursor: 'pointer',
-              }}
-            >
-              {spd}x
-            </button>
-          );
-        })}
-      </div>
-
-      {/* Exit Replay Button */}
       <button
+        type="button"
+        className="ui-btn tv-toolbar-btn free-replay-exit-inline"
         onClick={onStopReplay}
         title="退出自由回放"
-        style={{
-          background: 'transparent',
-          color: 'var(--accent-red)',
-          border: 'none',
-          cursor: 'pointer',
-          display: 'flex',
-          alignItems: 'center',
-          padding: '2px',
-          marginLeft: '4px',
-        }}
+        aria-label="退出回放"
       >
-        <XCircle size={16} />
+        <XCircle size={13} />
+        <span>退出回放</span>
       </button>
     </div>
   );

@@ -3,9 +3,7 @@ import { Shuffle } from 'lucide-react';
 import type { ReviewTimeframe } from '@/domain/timeframe';
 import { toast } from '@/ui/feedback/toast';
 import { pickRandomReplayTime } from './random-replay';
-import { supportsUsDayReplay, type UsDayReplay, type UsDayLookback } from './us-day-replay';
-import { prepareUsDay, takeUsDay } from './us-day-prefetch';
-import { readLocalUiState, writeLocalUiState } from '@/ui/persistence/local-ui-state';
+import { pickRandomUsDay, supportsUsDayReplay, type UsDayReplay } from './us-day-replay';
 
 interface Props {
   market: 'perpetual' | 'cfd';
@@ -15,42 +13,22 @@ interface Props {
   onBegin: () => void;
   onStart: (symbol: string, cursorTimeMs: number) => void;
   onStartDay?: (symbol: string, session: UsDayReplay) => void;
-  prefetchEnabled?: boolean;
 }
 
-export const RandomReplayControl = memo(function RandomReplayControl({ market, symbol, timeframe, disabled, onBegin, onStart, onStartDay,
-  prefetchEnabled = true }: Props) {
+export const RandomReplayControl = memo(function RandomReplayControl({
+  market,
+  symbol,
+  timeframe,
+  disabled,
+  onBegin,
+  onStart,
+  onStartDay,
+}: Props) {
   const [pending, setPending] = useState(false);
   const [progress, setProgress] = useState('');
-  const [preparation, setPreparation] = useState<'idle' | 'pending' | 'ready'>('idle');
-  const [lookback, setLookback] = useState<UsDayLookback>(() => {
-    const saved = readLocalUiState('tiabtc-us-day-random-v1').lookback;
-    return saved === '3' || saved === 'all' ? saved : '1';
-  });
   const requestRef = useRef<AbortController | null>(null);
   useEffect(() => () => requestRef.current?.abort(), []);
   const isUsDay = market === 'cfd' && supportsUsDayReplay(symbol) && Boolean(onStartDay);
-
-  useEffect(() => {
-    setPreparation('idle');
-    if (!isUsDay || disabled || pending || !prefetchEnabled) return;
-    let disposed = false;
-    let expiryTimer: number | undefined;
-    // Let the current chart and prior-session requests finish first.
-    const timer = window.setTimeout(() => {
-      const request = prepareUsDay(symbol, lookback);
-      setPreparation('pending');
-      void request.then((expiresAt) => {
-        if (disposed) return;
-        const remaining = expiresAt - Date.now();
-        setPreparation(remaining > 0 ? 'ready' : 'idle');
-        if (remaining > 0) expiryTimer = window.setTimeout(() => setPreparation('idle'), remaining);
-      }).catch(() => {
-        if (!disposed) setPreparation('idle');
-      });
-    }, 300);
-    return () => { disposed = true; window.clearTimeout(timer); window.clearTimeout(expiryTimer); };
-  }, [isUsDay, disabled, pending, prefetchEnabled, symbol, lookback]);
 
   const startRandomReplay = async (singleDay = false) => {
     if (disabled || requestRef.current) return;
@@ -61,7 +39,7 @@ export const RandomReplayControl = memo(function RandomReplayControl({ market, s
     onBegin();
     try {
       if (singleDay && onStartDay) {
-        const session = await takeUsDay(symbol, lookback, controller.signal, (message) => {
+        const session = await pickRandomUsDay(symbol, controller.signal, '1', (message) => {
           if (!controller.signal.aborted) setProgress(message);
         });
         if (!controller.signal.aborted) onStartDay(symbol, session);
@@ -84,40 +62,41 @@ export const RandomReplayControl = memo(function RandomReplayControl({ market, s
   return (
     <div className="random-replay-control" aria-busy={pending}>
       {isUsDay && (
-        <>
-        <select className="ui-btn" aria-label="随机美股交易日范围" value={lookback} disabled={disabled || pending}
-          onChange={(event) => {
-            const value = event.target.value;
-            const next = value === '3' || value === 'all' ? value : '1';
-            setLookback(next); writeLocalUiState('tiabtc-us-day-random-v1', { lookback: next });
-          }}>
-          <option value="1">近1年</option><option value="3">近3年</option>
-          <option value="all" title="从工作台支持的2017年7月起随机选日；超出Gate覆盖的日期自动跳过，不扫描历史行情">全部历史（2017年至今）</option>
-        </select>
-        <button type="button" className="ui-btn" disabled={disabled || pending}
-          title="按所选范围随机抽取完整美股交易日，纽约09:30开始、16:00结束；跳过休市、提前收盘与缺失行情"
-          onClick={() => void startRandomReplay(true)}>
-          <Shuffle size={14} /> 随机美股一天
+        <button
+          type="button"
+          className="ui-btn tv-toolbar-btn"
+          disabled={disabled || pending}
+          title="随机抽取近 1 年内完整美股交易日，纽约 09:30 开始、16:00 结束；跳过休市、提前收盘与缺失行情"
+          onClick={() => void startRandomReplay(true)}
+        >
+          <Shuffle size={13} />
+          <span>随机美股一天</span>
         </button>
-        {!pending && preparation !== 'idle' && <span role="status" title="后台最多准备一个交易日，点击时直接复用行情缓存">
-          {preparation === 'ready' ? '行情已预载' : '预载下一天…'}
-        </span>}
-        </>
       )}
       <button
         type="button"
-        className="ui-btn"
+        className="ui-btn tv-toolbar-btn"
         disabled={disabled || pending}
         onClick={() => void startRandomReplay()}
-        title={`从 ${symbol} 的历史日期随机选取已收盘K线，不扫描全部历史；按右方向键逐根推进`}
+        title={`从 ${symbol} 的历史日期随机选取已收盘 K 线，不扫描全部历史；按右方向键逐根推进`}
       >
-        <Shuffle size={14} />
-        随机复盘
+        <Shuffle size={13} />
+        <span>随机复盘</span>
       </button>
-      {pending && <button type="button" className="ui-btn" onClick={() => {
-        requestRef.current?.abort(); requestRef.current = null; setPending(false);
-      }}>取消抽取</button>}
-      {pending && <span role="status">{progress}</span>}
+      {pending && (
+        <button
+          type="button"
+          className="ui-btn tv-toolbar-btn"
+          onClick={() => {
+            requestRef.current?.abort();
+            requestRef.current = null;
+            setPending(false);
+          }}
+        >
+          取消抽取
+        </button>
+      )}
+      {pending && <span className="random-replay-progress" role="status">{progress}</span>}
     </div>
   );
 });

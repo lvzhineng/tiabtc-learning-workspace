@@ -1,0 +1,119 @@
+.quick-drawing-bar {
+  position: absolute;
+  z-index: 16;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px 6px 4px 4px;
+  border-radius: 9px;
+  background: var(--tcw-bg-elevated, #1e222d);
+  border: 1px solid var(--tcw-border-strong, #363a45);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.36), 0 1px 3px rgba(0, 0, 0, 0.24);
+  color: var(--tcw-text, #d1d4dc);
+  pointer-events: auto;
+  user-select: none;
+  touch-action: none;
+  transition: box-shadow 0.15s ease;
+}
+
+[data-theme='light'] .quick-drawing-bar {
+  background: #ffffff;
+  border-color: #e0e3eb;
+  box-shadow: 0 4px 16px rgba(19, 23, 34, 0.1), 0 1px 3px rgba(19, 23, 34, 0.06);
+  color: #131722;
+}
+
+.quick-drawing-bar.is-dragging {
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.45), 0 2px 6px rgba(0, 0, 0, 0.28);
+}
+
+[data-theme='light'] .quick-drawing-bar.is-dragging {
+  box-shadow: 0 10px 26px rgba(19, 23, 34, 0.16), 0 2px 6px rgba(19, 23, 34, 0.08);
+}
+
+.quick-drawing-grip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 30px;
+  color: var(--tcw-text-muted, #787b86);
+  cursor: grab;
+  border-radius: 5px;
+  flex-shrink: 0;
+}
+
+.quick-drawing-grip:hover {
+  color: var(--tcw-text, #d1d4dc);
+}
+
+.quick-drawing-grip:active {
+  cursor: grabbing;
+}
+
+.quick-drawing-tools {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.quick-drawing-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--tcw-text, #d1d4dc);
+  cursor: pointer;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+[data-theme='light'] .quick-drawing-btn {
+  color: #131722;
+}
+
+.quick-drawing-btn .qdb-dot {
+  fill: var(--tcw-bg-elevated, #1e222d);
+}
+
+[data-theme='light'] .quick-drawing-btn .qdb-dot {
+  fill: #ffffff;
+}
+
+.quick-drawing-btn:hover {
+  background: var(--tcw-hover-bg, #2a2e39);
+}
+
+.quick-drawing-btn:hover .qdb-dot {
+  fill: var(--tcw-hover-bg, #2a2e39);
+}
+
+[data-theme='light'] .quick-drawing-btn:hover {
+  background: #f0f3fa;
+}
+
+[data-theme='light'] .quick-drawing-btn:hover .qdb-dot {
+  fill: #f0f3fa;
+}
+
+.quick-drawing-btn.active {
+  background: rgba(41, 98, 255, 0.16);
+  color: #2962ff;
+}
+
+.quick-drawing-btn.active .qdb-dot {
+  fill: color-mix(in srgb, #2962ff 16%, var(--tcw-bg-elevated, #1e222d));
+}
+
+[data-theme='light'] .quick-drawing-btn.active .qdb-dot {
+  fill: #e8efff;
+}
+
+.quick-drawing-btn:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px rgba(41, 98, 255, 0.5);
+}

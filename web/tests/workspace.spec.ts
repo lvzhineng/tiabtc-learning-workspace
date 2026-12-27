@@ -57,6 +57,7 @@ async function mockApi(page: Page, requests: string[] = []) {
     else if (path === '/api/state') response = { records: {} };
     else if (path === '/api/videos/source') response = { url: '', total: 0 };
     else if (path === '/api/settings') response = { invites: { gate: '', bitget: '' } };
+    else if (path === '/api/storage/summary') response = { databaseBytes: 0, walBytes: 0, reclaimableBytes: 0, totalCandleRows: 0, caches: [], retiredFlow: { tableCount: 0, tables: [], rows: 0 }, assets: { positions: 0, notes: 0, tags: 0, drawings: 0, reviewSessions: 0, learningItems: 0 } };
     else if (path === '/api/performance') response = { capacity: 200, samples: [] };
     else if (path === '/api/bitlang-review') response = { notes: { [tradeId(2)]: '已保存复盘笔记' }, tags: [{ id: 1, name: '趋势', color: '#3b82f6' }], tagMap: { [tradeId(1)]: [1] } };
     else if (path.endsWith('/drawings')) {
@@ -352,7 +353,7 @@ test('Bybit approval opens an unregistered perpetual, reveals the entry bar and 
   await page.locator('.app-header-reveal').hover({ force: true });
   await page.getByRole('button', { name: '行情复盘', exact: true }).click();
   await expect(controls).toContainText('当前 K 线: 2024-01-01 08:00');
-  await page.locator('.review-setup-banner').hover();
+  await page.locator('.chart-canvas-price-pane').hover({ position: { x: 200, y: 200 } });
   await page.getByRole('button', { name: '1h', exact: true }).click();
   await expect(page).toHaveURL(/\?tab=review$/);
   await expect(page.getByRole('region', { name: '交易计划' })).toHaveCount(0);
@@ -526,7 +527,9 @@ test('Gate CFD positions keep their market, drawings, currency and chart capabil
     })), candleVenue: 'gate-cfd', source: 'gate-cfd', volumeAvailable: false } });
   });
   await page.goto('/?tab=positions');
+  await page.getByRole('button', { name: /^筛选/ }).click();
   await page.getByRole('button', { name: 'Gate CFD', exact: true }).click();
+  await page.getByRole('button', { name: /^筛选/ }).click();
   await page.locator('select:has(option[value="7d"])').selectOption('all');
   await expect(page.locator('[data-review-id]')).toHaveCount(1);
   await expect(page.getByRole('button', { name: '导出复盘卡片' })).toBeEnabled();
@@ -543,6 +546,7 @@ test('Gate CFD positions keep their market, drawings, currency and chart capabil
   }
   await page.reload();
   await expect(page.locator('[data-review-id]')).toHaveCount(1);
+  await page.getByRole('button', { name: /^筛选/ }).click();
   await expect(page.getByRole('button', { name: 'Gate CFD', exact: true })).toHaveClass(/active/);
   await page.getByRole('button', { name: '看板', exact: true }).click();
   await page.getByLabel('账户市场').selectOption('cfd');

@@ -21,10 +21,20 @@ const SHORTCUT_GROUPS = [
     items: [
       { key: 'Ctrl + K', desc: '快速搜索并切换合约 / 全球市场品种' },
       { key: '1 ~ 7', desc: '快速切换 K 线周期（1m 至 1w）' },
-      { key: '→', desc: '前进下一根 K 线（未播放时以当前位置开启回放）' },
+      { key: '→', desc: '前进下一根 K 线（未回放时以当前位置开启回放）' },
       { key: '←', desc: '后退上一根 K 线' },
       { key: 'Space', desc: '播放 / 暂停自由回放' },
-      { key: '双击 K 线', desc: '定位至该柱对应时间点' },
+      { key: '双击 K 线', desc: '定位至该柱时间点并切入回放' },
+    ],
+  },
+  {
+    title: '快捷画图工具',
+    items: [
+      { key: 'Alt + T', desc: '切换趋势线工具' },
+      { key: 'Alt + H', desc: '切换水平射线工具' },
+      { key: 'Alt + F', desc: '切换斐波那契回撤工具' },
+      { key: 'Alt + R', desc: '切换矩形工具' },
+      { key: '右键图表', desc: '取消正在绘制的图形' },
     ],
   },
   {

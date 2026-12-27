@@ -554,6 +554,55 @@ export function BitlangTradeWorkspace({
     if (tagFilter === String(deletedId)) setTagFilter('all');
   }, [tagFilter]);
 
+  const chartToolbarStart = useMemo(
+    () => (
+      <div className="bitlang-timeframes" role="group" aria-label="K线周期与时段">
+        <button
+          type="button"
+          className={autoTimeframe ? 'active' : ''}
+          onClick={() => {
+            setAutoTimeframe(true);
+            setFocusRevision((revision) => revision + 1);
+          }}
+          title="按持仓时长自动选择周期"
+        >
+          自动
+        </button>
+        {REVIEW_TIMEFRAMES.map((item) => (
+          <button
+            type="button"
+            key={item}
+            className={item === effectiveTimeframe ? 'active' : ''}
+            onClick={() => {
+              if (!autoTimeframe && item === timeframe) return;
+              applyManualTimeframe(item);
+            }}
+          >
+            {timeframeLabel(item)}
+          </button>
+        ))}
+        <div className="tcw-toolbar-sep" />
+        <TradingSessionControl value={sessionBands} onChange={setSessionBands} />
+        <button
+          type="button"
+          className={showWeekendBands ? 'active' : ''}
+          onClick={() => setShowWeekendBands((value) => !value)}
+          title="美盘周末"
+        >
+          周末
+        </button>
+      </div>
+    ),
+    [
+      applyManualTimeframe,
+      autoTimeframe,
+      effectiveTimeframe,
+      sessionBands,
+      showWeekendBands,
+      timeframe,
+    ]
+  );
+
   if (error) {
     return (
       <div className="bitlang-state">
@@ -851,7 +900,7 @@ export function BitlangTradeWorkspace({
           {selectedTrade ? (
             <>
               <header className="bitlang-chart-header">
-                <div>
+                <div className="bitlang-chart-header-main">
                   <div className="posrev-chart-title">
                     <h2>{bybitSymbol(selectedTrade.instrument)}</h2>
                     <span
@@ -870,58 +919,24 @@ export function BitlangTradeWorkspace({
                       {selectedTrade.profit >= 0 ? '+' : ''}
                       {formatNumber(selectedTrade.profit)} USDT
                     </strong>
-                    <button
-                      type="button"
-                      className={`posrev-detail-toggle ${showDetails ? 'active' : ''}`}
-                      aria-expanded={showDetails}
-                      onClick={() => setShowDetails((value) => !value)}
-                    >
-                      <PanelRightOpen size={14} />
-                      复盘详情
-                    </button>
+                    <span className="bitlang-header-divider" aria-hidden="true" />
+                    <span className="bitlang-header-time">
+                      {formatTradeTime(selectedTrade.entryTime)} 到{' '}
+                      {formatTradeTime(selectedTrade.exitTime)}
+                      {` · 持仓 ${formatHoldingMinutes(selectedTrade.holdingMinutes)}`}
+                    </span>
                   </div>
-                  <p>
-                    {formatTradeTime(selectedTrade.entryTime)} 到{' '}
-                    {formatTradeTime(selectedTrade.exitTime)}
-                    {` · 持仓 ${formatHoldingMinutes(selectedTrade.holdingMinutes)}`}
-                  </p>
                 </div>
-                <div className="posrev-chart-header-actions">
-                  <div className="bitlang-timeframes">
-                    <button
-                      type="button"
-                      className={autoTimeframe ? 'active' : ''}
-                      onClick={() => {
-                        setAutoTimeframe(true);
-                        setFocusRevision((revision) => revision + 1);
-                      }}
-                      title="按持仓时长自动选择周期"
-                    >
-                      自动
-                    </button>
-                    {REVIEW_TIMEFRAMES.map((item) => (
-                      <button
-                        type="button"
-                        key={item}
-                        className={item === effectiveTimeframe ? 'active' : ''}
-                        onClick={() => {
-                          if (!autoTimeframe && item === timeframe) return;
-                          applyManualTimeframe(item);
-                        }}
-                      >
-                        {timeframeLabel(item)}
-                      </button>
-                    ))}
-                    <TradingSessionControl value={sessionBands} onChange={setSessionBands} />
-                    <button
-                      type="button"
-                      className={showWeekendBands ? 'active' : ''}
-                      onClick={() => setShowWeekendBands((value) => !value)}
-                      title="美盘周末"
-                    >
-                      周末
-                    </button>
-                  </div>
+                <div className="bitlang-chart-header-end">
+                  <button
+                    type="button"
+                    className={`posrev-detail-toggle ${showDetails ? 'active' : ''}`}
+                    aria-expanded={showDetails}
+                    onClick={() => setShowDetails((value) => !value)}
+                  >
+                    <PanelRightOpen size={13} />
+                    复盘详情
+                  </button>
                 </div>
               </header>
 
@@ -936,6 +951,7 @@ export function BitlangTradeWorkspace({
                 focusRevision={focusRevision}
                 sessionBands={sessionBands}
                 showWeekendBands={showWeekendBands}
+                toolbarStart={chartToolbarStart}
               />
 
               {showDetails && (

@@ -25,9 +25,14 @@ import type { DrawingWorkspace } from '@/features/review-workspace/useDrawingWor
 import type { IndicatorScope } from './ema-preferences';
 import { BarCountOverlay } from './BarCountOverlay';
 import { previousDayLevels } from './PreviousDayRangePrimitive';
+import { QuickDrawingBar } from './QuickDrawingBar';
+import { readLocalUiState, storedBoolean, writeLocalUiState } from '@/ui/persistence/local-ui-state';
 
 interface ChartCanvasProps {
+  toolbarStart?: React.ReactNode;
+  toolbarLeft?: React.ReactNode;
   toolbarActions?: React.ReactNode;
+  readoutOverlay?: React.ReactNode;
   candles: Candlestick[];
   symbol: string;
   pricePrecision?: number;
@@ -141,7 +146,10 @@ function logicalRangeForFocus(
 }
 
 export const ChartCanvas = memo(function ChartCanvas({
+  toolbarStart,
+  toolbarLeft,
   toolbarActions,
+  readoutOverlay,
   candles,
   symbol,
   pricePrecision,
@@ -205,6 +213,10 @@ export const ChartCanvas = memo(function ChartCanvas({
   const focusTimeMsRef = useRef(focusTimeMs);
   const focusRangeMsRef = useRef(focusRangeMs);
   const [chartReady, setChartReady] = useState(false);
+  const [quickBarShown, setQuickBarShown] = useState<boolean>(() =>
+    storedBoolean(readLocalUiState('tiabtc-drawing-quickbar-v1').shown, true)
+  );
+  const quickBarBtnRef = useRef<{ setActive: (on: boolean) => void; remove: () => void } | null>(null);
   useNativeDrawings(chartReady ? chartRef.current?.engine : undefined, drawingWorkspace, symbol, interval);
   useEffect(() => {
     if (!chartReady || !chartRef.current) return;
@@ -261,6 +273,21 @@ export const ChartCanvas = memo(function ChartCanvas({
     const plot = chart.plot;
     chartRef.current = chart;
     prevSeriesKeyRef.current = '';
+    const quickBarToggle = chart.widget.addSidebarButton({
+      id: 'quick-drawings',
+      label: '快捷画图工具栏',
+      icon: 'star',
+      toggle: true,
+      onClick: () => {
+        setQuickBarShown((current) => {
+          const next = !current;
+          const prev = readLocalUiState('tiabtc-drawing-quickbar-v1');
+          writeLocalUiState('tiabtc-drawing-quickbar-v1', { ...prev, shown: next });
+          return next;
+        });
+      },
+    });
+    quickBarBtnRef.current = quickBarToggle;
     setChartReady(true);
 
     let pendingCrosshairCandle: Candlestick | null = null;
@@ -363,7 +390,7 @@ export const ChartCanvas = memo(function ChartCanvas({
     };
     const handleDoubleClick = (event: MouseEvent) => {
       if (chart.engine.getDrawingTool() || chart.engine.getSelectedDrawingId() ||
-          (event.target instanceof Element && event.target.closest('button,input,textarea,select,[contenteditable],.tcw-indicator-legend'))) return;
+          (event.target instanceof Element && event.target.closest('button,input,textarea,select,[contenteditable],.tcw-indicator-legend,.tcw-ind-legend,.chart-readout-bar,.free-replay-floating,.quick-drawing-bar'))) return;
       const containerBounds = plot.getBoundingClientRect();
       const y = event.clientY - containerBounds.top;
       if (y < 0 || y >= chart.paneSize().height) return;
@@ -425,11 +452,17 @@ export const ChartCanvas = memo(function ChartCanvas({
       if (boundaryLoadTimer !== null) window.clearTimeout(boundaryLoadTimer);
       if (crosshairNotifyTimer !== null) window.clearTimeout(crosshairNotifyTimer);
       resizeObserver.disconnect();
+      quickBarBtnRef.current?.remove();
+      quickBarBtnRef.current = null;
       setChartReady(false);
       chart.destroy();
       chartRef.current = null;
     };
   }, []);
+
+  useEffect(() => {
+    quickBarBtnRef.current?.setActive(quickBarShown);
+  }, [chartReady, quickBarShown]);
 
   useEffect(() => { chartRef.current?.setTheme(themeMode); }, [themeMode]);
   useEffect(() => { chartRef.current?.widget.setSettings({ logScale: isLogScale, scaleMode: isLogScale ? 'logarithmic' : 'regular' }); }, [isLogScale]);
@@ -756,9 +789,19 @@ export const ChartCanvas = memo(function ChartCanvas({
             isolation: 'isolate',
           }}
         />
+        {chartReady && chartRef.current?.toolbarStart && toolbarStart &&
+          createPortal(toolbarStart, chartRef.current.toolbarStart)}
+        {chartReady && chartRef.current?.toolbarLeft && toolbarLeft &&
+          createPortal(toolbarLeft, chartRef.current.toolbarLeft)}
         {chartReady && chartRef.current?.actions && toolbarActions &&
           createPortal(toolbarActions, chartRef.current.actions)}
         {chartReady && chartRef.current && createPortal(<>
+          {readoutOverlay}
+          <QuickDrawingBar
+            chart={chartRef.current.engine}
+            host={chartRef.current.plot}
+            visible={quickBarShown && (drawingWorkspace?.ready ?? true)}
+          />
           {(sessionBands.length > 0 || showWeekendBands) && (
             <UsSessionBandsOverlay
               chart={chartRef.current}

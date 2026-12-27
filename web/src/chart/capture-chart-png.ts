@@ -126,6 +126,9 @@ export async function captureChartPng(
     chartArea.querySelectorAll<HTMLCanvasElement | SVGSVGElement>('canvas, svg')
   );
   for (const layer of layers) {
+    if (layer.closest('[data-no-capture]')) {
+      continue;
+    }
     const rect = layer.getBoundingClientRect();
     if (
       rect.width < 1 ||

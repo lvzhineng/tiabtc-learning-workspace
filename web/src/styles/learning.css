@@ -20,7 +20,7 @@
   align-items: center;
   gap: 8px;
   margin: 0 0 10px;
-  color: var(--accent-blue);
+  color: var(--accent-text);
   font-weight: 600;
   letter-spacing: 0.14em;
   font-size: 11px;
@@ -63,16 +63,23 @@
   height: 32px;
 }
 
+/* Shared card surface primitive */
+.learning-import-panel,
+.learning-metric-card,
+.learning-progress-card,
+.learning-table-wrap {
+  background-color: var(--bg-dark-800);
+  border: 1px solid var(--border-color);
+  box-shadow: var(--shadow-card);
+}
+
 .learning-import-panel {
   display: flex;
   flex-direction: column;
   gap: 10px;
   margin-bottom: 18px;
   padding: 14px 16px;
-  border: 1px solid var(--border-color);
   border-radius: var(--radius-md);
-  background: var(--bg-dark-800);
-  box-shadow: var(--shadow-card);
 }
 
 .learning-import-row {
@@ -136,11 +143,8 @@
 .learning-progress-card {
   position: relative;
   overflow: hidden;
-  background-color: var(--bg-dark-800);
-  border: 1px solid var(--border-color);
   border-radius: var(--radius-md);
   padding: 14px 16px 15px;
-  box-shadow: var(--shadow-card);
   transition: border-color 0.2s ease, transform 0.2s var(--ease-out);
 }
 
@@ -176,7 +180,7 @@
 }
 
 .learning-metric-value.is-blue {
-  color: var(--accent-blue);
+  color: var(--accent-text);
 }
 
 .learning-progress-card {
@@ -250,48 +254,40 @@
   pointer-events: none;
 }
 
-.learning-search input {
-  width: 100%;
-  height: 34px;
-  padding: 0 12px 0 36px;
-  background: var(--bg-dark-700);
-  color: var(--text-primary);
-  border: 1px solid var(--border-color);
-  border-radius: var(--radius-sm);
-  font-size: 13px;
-  font-family: inherit;
-  outline: none;
-  transition: border-color 0.15s ease, box-shadow 0.15s ease;
-}
-
-.learning-search input::placeholder {
-  color: var(--text-muted);
-}
-
-.learning-search input:focus {
-  border-color: var(--accent-blue);
-  box-shadow: var(--focus-ring);
-}
-
+.learning-search input,
 .learning-filters-card select {
   height: 34px;
   background: var(--bg-dark-700);
   color: var(--text-primary);
   border: 1px solid var(--border-color);
   border-radius: var(--radius-sm);
-  padding: 0 10px;
   font-size: 13px;
   font-family: inherit;
-  cursor: pointer;
   outline: none;
   transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.learning-search input {
+  width: 100%;
+  padding: 0 12px 0 36px;
+}
+
+.learning-search input::placeholder {
+  color: var(--text-muted);
+}
+
+.learning-filters-card select {
+  padding: 0 10px;
+  cursor: pointer;
 }
 
 .learning-filters-card select:hover {
   border-color: var(--border-active);
 }
 
-.learning-filters-card select:focus {
+.learning-search input:focus,
+.learning-filters-card select:focus,
+.learning-note-input:focus {
   border-color: var(--accent-blue);
   box-shadow: var(--focus-ring);
 }
@@ -324,13 +320,9 @@
 
 .learning-chip.active {
   background: var(--accent-soft);
-  color: var(--accent-blue);
+  color: var(--accent-text);
   border-color: var(--accent-line);
   font-weight: 600;
-}
-
-[data-theme='dark'] .learning-chip.active {
-  color: color-mix(in srgb, var(--accent-blue) 60%, #ffffff);
 }
 
 .learning-context-bar {
@@ -372,10 +364,7 @@
 }
 
 .learning-table-wrap {
-  background: var(--bg-dark-800);
-  border: 1px solid var(--border-color);
   border-radius: 0 0 var(--radius-md) var(--radius-md);
-  box-shadow: var(--shadow-card);
   /* Keep overflow visible so thead sticky can attach to .learning-container. */
 }
 
@@ -487,7 +476,7 @@
 }
 
 .learning-video-link:hover {
-  color: var(--accent-blue);
+  color: var(--accent-text);
 }
 
 .learning-external-link {
@@ -504,7 +493,7 @@
 }
 
 .learning-external-link:hover {
-  color: var(--accent-blue);
+  color: var(--accent-text);
 }
 
 .learning-note-block {
@@ -526,7 +515,7 @@
 }
 
 .learning-note-toggle.has-note {
-  color: var(--accent-blue);
+  color: var(--accent-text);
 }
 
 .learning-note-toggle:hover {
@@ -549,11 +538,6 @@
   resize: vertical;
   outline: none;
   transition: border-color 0.15s ease, box-shadow 0.15s ease;
-}
-
-.learning-note-input:focus {
-  border-color: var(--accent-blue);
-  box-shadow: var(--focus-ring);
 }
 
 .bookmark-star {
@@ -606,7 +590,7 @@
 }
 
 .status-badge-select.status-learning {
-  color: var(--accent-blue);
+  color: var(--accent-text);
   background: color-mix(in srgb, var(--accent-blue) 10%, var(--bg-dark-700));
   border-color: color-mix(in srgb, var(--accent-blue) 38%, var(--border-color));
 }
@@ -614,18 +598,14 @@
 .learning-table .ui-btn-primary {
   background: var(--accent-soft);
   border-color: var(--accent-line);
-  color: var(--accent-blue);
+  color: var(--accent-text);
   box-shadow: none;
-}
-
-[data-theme='dark'] .learning-table .ui-btn-primary {
-  color: color-mix(in srgb, var(--accent-blue) 60%, #ffffff);
 }
 
 .learning-table tr:hover .ui-btn-primary,
 .learning-table .ui-btn-primary:hover:not(:disabled) {
-  background: var(--accent-blue);
-  border-color: var(--accent-blue);
+  background: var(--accent-solid);
+  border-color: var(--accent-solid);
   color: #fff;
 }
 

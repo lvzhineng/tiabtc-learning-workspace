@@ -1,5 +1,5 @@
 import type { TradingSession } from '@/chart/trading-sessions';
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Copy, Eye, EyeOff, GitCommit, RefreshCw } from 'lucide-react';
 import { buildTradeMarkers, type TradeMarkerEvent } from '@/chart/system-marker';
 import {
@@ -9,16 +9,9 @@ import {
 } from '@/api/position-review-api';
 import { ChartCanvas, findNearestCandle } from '@/chart/ChartCanvas';
 import { useChartExport } from '@/chart/useChartExport';
-import { lowerBoundCandle, mergeCandleWindow } from '@/chart/candle-retention';
+import { lowerBoundCandle } from '@/chart/candle-retention';
+import { useTradeChartWindow } from '@/chart/useTradeChartWindow';
 import { formatPrice, pricePrecision } from '@/chart/chart-price';
-import {
-  createCandleEdgeLoadGuard,
-  recordEarlierCandleLoad,
-  recordLaterCandleLoad,
-  resetCandleEdgeLoadGuard,
-  shouldAttemptEarlierCandleLoad,
-  shouldAttemptLaterCandleLoad,
-} from '@/chart/candle-edge-load-guard';
 import {
   formatChartTime,
   timeframeMs,
@@ -39,8 +32,6 @@ import { positionKey, venueLabel, isCfdPosition } from './position-review-types'
 
 const EMPTY_CANDLES: Candlestick[] = [];
 
-type EdgeIssue = { anchorMs: number; message: string; failed: boolean };
-
 export const PositionReviewChart = memo(function PositionReviewChart({
   position,
   row,
@@ -54,6 +45,7 @@ export const PositionReviewChart = memo(function PositionReviewChart({
   onToggleOtherPositions,
   tagNames,
   exnessMarketKey,
+  toolbarStart,
 }: {
   position: ReviewPosition;
   row: PositionReviewRow;
@@ -67,25 +59,10 @@ export const PositionReviewChart = memo(function PositionReviewChart({
   onToggleOtherPositions: () => void;
   tagNames: string[];
   exnessMarketKey?: string | null;
+  toolbarStart?: ReactNode;
 }) {
   const [hoveredCandle, setHoveredCandle] = useState<Candlestick | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [isLoadingEarlier, setIsLoadingEarlier] = useState(false);
-  const [isLoadingLater, setIsLoadingLater] = useState(false);
-  const [loadedContextKey, setLoadedContextKey] = useState('');
-  const [error, setError] = useState<string | null>(null);
-  const [warning, setWarning] = useState<string | null>(null);
-  const [earlierIssue, setEarlierIssue] = useState<EdgeIssue | null>(null);
-  const [laterIssue, setLaterIssue] = useState<EdgeIssue | null>(null);
-  const [candleVenue, setCandleVenue] = useState(() =>
-    positionCandleCacheVenue(position.chartSymbol, position.venue, exnessMarketKey)
-  );
-  const [reloadToken, setReloadToken] = useState(0);
   const chartRootRef = useRef<HTMLDivElement | null>(null);
-  const earlierRequestRef = useRef<AbortController | null>(null);
-  const laterRequestRef = useRef<AbortController | null>(null);
-  const edgeLoadGuardRef = useRef(createCandleEdgeLoadGuard());
-  const contextKeyRef = useRef('');
   const { entryTimeMs, exitTimeMs: closedExitTimeMs, members, key: rowKey } = row;
   const grouped = members.length > 1;
   const symbol = position.chartSymbol;
@@ -111,8 +88,85 @@ export const PositionReviewChart = memo(function PositionReviewChart({
     () => buildPositionEvents(showOtherPositions ? [...members, ...otherPositions] : members),
     [members, otherPositions, showOtherPositions]
   );
-  const [candles, setCandles] = useState<Candlestick[]>(EMPTY_CANDLES);
-  const contextReady = loadedContextKey === chartContextKey;
+
+  const handleContextReset = useCallback(() => {
+    setHoveredCandle(null);
+  }, []);
+
+  const {
+    candles,
+    candleVenue,
+    contextReady,
+    chartLoading,
+    isLoadingEarlier,
+    isLoadingLater,
+    retrying,
+    error: chartError,
+    warning: chartWarning,
+    loadEarlier,
+    loadLater,
+    retryLoad,
+  } = useTradeChartWindow({
+    contextKey: chartContextKey,
+    timeframe,
+    initialVenue: candleScope,
+    fetchMain: (signal, retry) =>
+      fetchPositionReviewCandles(
+        symbol,
+        timeframe,
+        entryTimeMs,
+        closedExitTimeMs ?? Date.now(),
+        signal,
+        position.venue,
+        exnessMarketKey,
+        retry
+      ),
+    fetchEarlier: (beforeMs, signal, retry, activeVenue) =>
+      fetchPositionEarlierCandles(
+        symbol,
+        timeframe,
+        beforeMs,
+        500,
+        signal,
+        activeVenue === 'bybit' ? 'bybit' : position.venue,
+        exnessMarketKey,
+        retry
+      ),
+    fetchLater: (afterMs, signal, retry, activeVenue) =>
+      fetchPositionLaterCandles(
+        symbol,
+        timeframe,
+        afterMs,
+        500,
+        signal,
+        activeVenue === 'bybit' ? 'bybit' : position.venue,
+        exnessMarketKey,
+        retry
+      ),
+    validateMainBatch: (batch) => {
+      const entryIndex = lowerBoundCandle(batch.candles, entryTimeMs + 1) - 1;
+      const entryCandle = batch.candles[entryIndex];
+      const entryCovered =
+        entryCandle != null &&
+        entryTimeMs < entryCandle.timestampMs + timeframeMs(timeframe);
+      const missingTradeWindow =
+        position.venue === 'exness' && !entryCovered && Boolean(batch.warning);
+      // An old cached padding window must not masquerade as this trade's chart.
+      return {
+        candles: missingTradeWindow ? EMPTY_CANDLES : batch.candles,
+        warning: batch.warning,
+        error: missingTradeWindow
+          ? `尚未取得这笔交易开仓时段的 K 线。${batch.warning}`
+          : !batch.candles.length
+            ? '未返回该时间范围的 K 线'
+            : null,
+      };
+    },
+    enforceConsistentVenue: true,
+    blockEdgeAutoRetryOnIssue: (venue) => venue.startsWith('exness:'),
+    onContextReset: handleContextReset,
+  });
+
   const calibrationSamples = useMemo(() => members.flatMap(member =>
     member.venue === 'exness'
       ? (member.fills ?? []).map(({ timeMs, price }) => ({ timeMs, price }))
@@ -142,221 +196,9 @@ export const PositionReviewChart = memo(function PositionReviewChart({
     note: position.note, tags: tagNames,
   });
 
-  useEffect(() => {
-    earlierRequestRef.current?.abort();
-    laterRequestRef.current?.abort();
-    earlierRequestRef.current = null;
-    laterRequestRef.current = null;
-    const controller = new AbortController();
-    const retry = reloadToken > 0 && contextKeyRef.current === chartContextKey;
-    contextKeyRef.current = chartContextKey;
-    setHoveredCandle(null);
-    setIsLoadingEarlier(false);
-    setIsLoadingLater(false);
-    setError(null);
-    setWarning(null);
-    resetCandleEdgeLoadGuard(edgeLoadGuardRef.current);
-
-    const exitForFetch = closedExitTimeMs ?? Date.now();
-    setEarlierIssue(null);
-    setLaterIssue(null);
-    setCandles(EMPTY_CANDLES);
-    setCandleVenue(candleScope);
-    setLoadedContextKey('');
-    setLoading(true);
-
-    fetchPositionReviewCandles(
-      symbol,
-      timeframe,
-      entryTimeMs,
-      exitForFetch,
-      controller.signal,
-      position.venue,
-      exnessMarketKey,
-      retry
-    )
-      .then((batch) => {
-        if (controller.signal.aborted || contextKeyRef.current !== chartContextKey) {
-          return;
-        }
-        const entryIndex = lowerBoundCandle(batch.candles, entryTimeMs + 1) - 1;
-        const entryCandle = batch.candles[entryIndex];
-        const entryCovered = entryCandle != null
-          && entryTimeMs < entryCandle.timestampMs + timeframeMs(timeframe);
-        const missingTradeWindow = position.venue === 'exness' && !entryCovered && Boolean(batch.warning);
-        // An old cached padding window must not masquerade as this trade's chart.
-        setCandles(missingTradeWindow ? EMPTY_CANDLES : batch.candles);
-        setCandleVenue(batch.candleVenue);
-        setWarning(batch.warning);
-        setError(missingTradeWindow ? `尚未取得这笔交易开仓时段的 K 线。${batch.warning}`
-          : !batch.candles.length ? '未返回该时间范围的 K 线' : null);
-        setLoadedContextKey(chartContextKey);
-      })
-      .catch((cause) => {
-        if (
-          !controller.signal.aborted &&
-          contextKeyRef.current === chartContextKey
-        ) {
-          setError(cause instanceof Error ? cause.message : '加载 K 线失败');
-          setLoadedContextKey(chartContextKey);
-        }
-      })
-      .finally(() => {
-        if (
-          !controller.signal.aborted &&
-          contextKeyRef.current === chartContextKey
-        ) {
-          setLoading(false);
-        }
-      });
-    return () => {
-      controller.abort();
-      earlierRequestRef.current?.abort();
-      laterRequestRef.current?.abort();
-    };
-  }, [
-    chartContextKey,
-    candleScope,
-    exnessMarketKey,
-    closedExitTimeMs,
-    entryTimeMs,
-    position.venue,
-    reloadToken,
-    symbol,
-    timeframe,
-  ]);
-
   const nativeExness = candleVenue.startsWith('exness:');
-  const loadEarlier = useCallback((retryBefore?: number) => {
-    if (loading || isLoadingEarlier || candles.length === 0 || earlierRequestRef.current) {
-      return;
-    }
-    const earliestTimestamp = retryBefore ?? candles[0].timestampMs;
-    if (retryBefore === undefined && ((nativeExness && earlierIssue) ||
-      !shouldAttemptEarlierCandleLoad(edgeLoadGuardRef.current, earliestTimestamp))) {
-      return;
-    }
-    const controller = new AbortController();
-    const requestContextKey = contextKeyRef.current;
-    earlierRequestRef.current = controller;
-    setIsLoadingEarlier(true);
-    void fetchPositionEarlierCandles(
-      symbol,
-      timeframe,
-      earliestTimestamp,
-      500,
-      controller.signal,
-      windowVenue,
-      exnessMarketKey,
-      retryBefore !== undefined
-    )
-      .then((batch) => {
-        if (!controller.signal.aborted && contextKeyRef.current === requestContextKey) {
-          if (batch.candles.length && batch.candleVenue !== candleVenue) {
-            recordEarlierCandleLoad(edgeLoadGuardRef.current, earliestTimestamp, [], false);
-            setEarlierIssue({ anchorMs: earliestTimestamp, message: '延展区间的行情来源已切换，仅展示当前来源的 K 线', failed: false });
-            return;
-          }
-          recordEarlierCandleLoad(
-            edgeLoadGuardRef.current,
-            earliestTimestamp,
-            batch.candles,
-            Boolean(batch.warning)
-          );
-          setCandles((current) => mergeCandleWindow(current, batch.candles, 'before'));
-          setEarlierIssue((current) => batch.warning
-            ? { anchorMs: earliestTimestamp, message: batch.warning, failed: false }
-            : current?.anchorMs === earliestTimestamp ? null : current);
-        }
-      })
-      .catch((cause) => {
-        if (!controller.signal.aborted && contextKeyRef.current === chartContextKey) {
-          setEarlierIssue({ anchorMs: earliestTimestamp,
-            message: cause instanceof Error ? cause.message : '加载更早 K 线失败', failed: true });
-        }
-      })
-      .finally(() => {
-        if (earlierRequestRef.current === controller) {
-          earlierRequestRef.current = null;
-          setIsLoadingEarlier(false);
-        }
-      });
-  }, [candles, candleVenue, chartContextKey, earlierIssue, exnessMarketKey, isLoadingEarlier, loading, nativeExness, windowVenue, symbol, timeframe]);
+  const showVolume = !isCfdPosition(position);
 
-  const loadLater = useCallback((retryAfter?: number) => {
-    if (loading || isLoadingLater || candles.length === 0 || laterRequestRef.current) {
-      return;
-    }
-    const latestTimestamp = retryAfter ?? candles[candles.length - 1].timestampMs;
-    if (retryAfter === undefined && ((nativeExness && laterIssue) ||
-      !shouldAttemptLaterCandleLoad(edgeLoadGuardRef.current, latestTimestamp))) {
-      return;
-    }
-    const controller = new AbortController();
-    const requestContextKey = contextKeyRef.current;
-    laterRequestRef.current = controller;
-    setIsLoadingLater(true);
-    void fetchPositionLaterCandles(
-      symbol,
-      timeframe,
-      latestTimestamp,
-      500,
-      controller.signal,
-      windowVenue,
-      exnessMarketKey,
-      retryAfter !== undefined
-    )
-      .then((batch) => {
-        if (!controller.signal.aborted && contextKeyRef.current === requestContextKey) {
-          if (batch.candles.length && batch.candleVenue !== candleVenue) {
-            recordLaterCandleLoad(edgeLoadGuardRef.current, latestTimestamp, timeframe, [], false);
-            setLaterIssue({ anchorMs: latestTimestamp, message: '延展区间的行情来源已切换，仅展示当前来源的 K 线', failed: false });
-            return;
-          }
-          recordLaterCandleLoad(
-            edgeLoadGuardRef.current,
-            latestTimestamp,
-            timeframe,
-            batch.candles,
-            Boolean(batch.warning)
-          );
-          setCandles((current) => mergeCandleWindow(current, batch.candles, 'after'));
-          setLaterIssue((current) => batch.warning
-            ? { anchorMs: latestTimestamp, message: batch.warning, failed: false }
-            : current?.anchorMs === latestTimestamp ? null : current);
-        }
-      })
-      .catch((cause) => {
-        if (!controller.signal.aborted && contextKeyRef.current === chartContextKey) {
-          setLaterIssue({ anchorMs: latestTimestamp,
-            message: cause instanceof Error ? cause.message : '加载更晚 K 线失败', failed: true });
-        }
-      })
-      .finally(() => {
-        if (laterRequestRef.current === controller) {
-          laterRequestRef.current = null;
-          setIsLoadingLater(false);
-        }
-      });
-  }, [candles, candleVenue, chartContextKey, laterIssue, exnessMarketKey, isLoadingLater, loading, nativeExness, windowVenue, symbol, timeframe]);
-
-  const retryEarlier = earlierIssue && (earlierIssue.failed || !laterIssue?.failed);
-  const edgeIssue = retryEarlier ? earlierIssue : laterIssue;
-  const retryLoad = () => {
-    if (error || !edgeIssue) {
-      setReloadToken((value) => value + 1);
-    } else if (retryEarlier) {
-      loadEarlier(edgeIssue.anchorMs);
-    } else {
-      loadLater(edgeIssue.anchorMs);
-    }
-  };
-
-
-  const chartLoading = loading || !contextReady;
-  const chartError = contextReady ? error ?? (edgeIssue?.failed ? edgeIssue.message : null) : null;
-  const chartWarning = contextReady ? edgeIssue?.message ?? warning : null;
-  const retrying = loading || isLoadingEarlier || isLoadingLater;
   const displayedPricePrecision = useMemo(() => {
     function* values() {
       for (const candle of displayedCandles) {
@@ -432,6 +274,55 @@ export const PositionReviewChart = memo(function PositionReviewChart({
 
   const hasCandles = displayedCandles.length > 0;
   const hasTrajectory = Boolean(position.fills && position.fills.length >= 2);
+  const displayCandle =
+    hoveredCandle ??
+    (displayedCandles.length
+      ? displayedCandles[displayedCandles.length - 1]
+      : null);
+
+  const readoutOverlay = useMemo(() => {
+    if (!displayCandle) return null;
+    const toneClass =
+      displayCandle.close >= displayCandle.open ? 'is-up' : 'is-down';
+    return (
+      <div className="bitlang-candle-readout">
+        <span className="bitlang-candle-readout-time">
+          {formatChartTime(displayCandle.timestampMs, timeframe)}
+        </span>
+        <span className="bitlang-candle-readout-item">
+          <em className="bitlang-candle-readout-key">开</em>
+          <strong className={toneClass}>
+            {formatPrice(displayCandle.open, displayedPricePrecision)}
+          </strong>
+        </span>
+        <span className="bitlang-candle-readout-item">
+          <em className="bitlang-candle-readout-key">高</em>
+          <strong className={toneClass}>
+            {formatPrice(displayCandle.high, displayedPricePrecision)}
+          </strong>
+        </span>
+        <span className="bitlang-candle-readout-item">
+          <em className="bitlang-candle-readout-key">低</em>
+          <strong className={toneClass}>
+            {formatPrice(displayCandle.low, displayedPricePrecision)}
+          </strong>
+        </span>
+        <span className="bitlang-candle-readout-item">
+          <em className="bitlang-candle-readout-key">收</em>
+          <strong className={toneClass}>
+            {formatPrice(displayCandle.close, displayedPricePrecision)}
+          </strong>
+        </span>
+        {showVolume && (
+          <span className="bitlang-candle-readout-item">
+            <em className="bitlang-candle-readout-key">量</em>
+            <span>{formatNumber(displayCandle.volume)}</span>
+          </span>
+        )}
+      </div>
+    );
+  }, [displayCandle, displayedPricePrecision, showVolume, timeframe]);
+
   const toolbarActions = useMemo(
     () => (
       <div className="posrev-chart-controls posrev-chart-overlay-actions">
@@ -509,7 +400,9 @@ export const PositionReviewChart = memo(function PositionReviewChart({
     <div ref={chartRootRef} className="bitlang-chart">
       <ChartCanvas
         key={drawingWorkspace.key}
+        toolbarStart={toolbarStart}
         toolbarActions={toolbarActions}
+        readoutOverlay={readoutOverlay}
         indicatorScope="position"
         candles={displayedCandles}
         symbol={symbol}
@@ -529,20 +422,10 @@ export const PositionReviewChart = memo(function PositionReviewChart({
         onLoadLater={loadLater}
         isLoadingLater={isLoadingLater}
         drawingWorkspace={drawingWorkspace}
-        showVolume={!isCfdPosition(position)}
+        showVolume={showVolume}
         sessionBands={sessionBands}
         showWeekendBands={showWeekendBands}
       />
-      {hoveredCandle && (
-        <div className="bitlang-candle-readout">
-          <span>{formatChartTime(hoveredCandle.timestampMs, timeframe)}</span>
-          <span>开 {formatPrice(hoveredCandle.open, displayedPricePrecision)}</span>
-          <span>高 {formatPrice(hoveredCandle.high, displayedPricePrecision)}</span>
-          <span>低 {formatPrice(hoveredCandle.low, displayedPricePrecision)}</span>
-          <span>收 {formatPrice(hoveredCandle.close, displayedPricePrecision)}</span>
-          {!isCfdPosition(position) && <span>量 {formatNumber(hoveredCandle.volume)}</span>}
-        </div>
-      )}
       {((chartLoading && displayedCandles.length === 0) || chartError) && (
         <div className={`bitlang-chart-status ${chartError ? 'error' : ''}`}>
           {chartLoading && displayedCandles.length === 0 && (

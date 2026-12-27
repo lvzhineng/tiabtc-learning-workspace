@@ -105,8 +105,9 @@ textarea::placeholder {
 .app-header-dock {
   position: relative;
   z-index: 100;
-  height: 6px;
+  height: 5px;
   flex-shrink: 0;
+  background: var(--bg-dark-800);
 }
 
 .app-header-reveal {
@@ -189,7 +190,7 @@ textarea::placeholder {
     140deg,
     color-mix(in srgb, var(--accent-blue) 82%, #ffffff) 0%,
     var(--accent-solid) 60%,
-    color-mix(in srgb, var(--accent-solid) 78%, #041712) 100%
+    color-mix(in srgb, var(--accent-solid) 76%, #0d2259) 100%
   );
   color: #fff;
   box-shadow:
@@ -268,7 +269,7 @@ textarea::placeholder {
 }
 
 .app-nav-btn.active svg {
-  color: var(--accent-blue);
+  color: var(--accent-text);
   opacity: 1;
 }
 
@@ -290,7 +291,8 @@ textarea::placeholder {
   min-width: 0;
 }
 
-.app-tool-group {
+.app-tool-group,
+.tf-segment {
   display: inline-flex;
   align-items: center;
   gap: 2px;
@@ -561,12 +563,7 @@ textarea::placeholder {
 .ui-btn-active:hover:not(:disabled) {
   background: var(--accent-soft);
   border-color: var(--accent-line);
-  color: var(--accent-blue);
-}
-
-[data-theme='dark'] .ui-btn-active,
-[data-theme='dark'] .ui-btn-active:hover:not(:disabled) {
-  color: color-mix(in srgb, var(--accent-blue) 60%, #ffffff);
+  color: var(--accent-text);
 }
 
 .ui-select,
@@ -602,16 +599,6 @@ textarea::placeholder {
   box-shadow: var(--focus-ring);
 }
 
-.tf-segment {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  padding: 2px;
-  border-radius: 9px;
-  background: var(--bg-dark-700);
-  border: 1px solid var(--border-color);
-}
-
 .tf-segment button {
   height: 24px;
   padding: 0 9px;
@@ -634,11 +621,7 @@ textarea::placeholder {
   background: var(--bg-dark-800);
   color: var(--text-primary);
   font-weight: 600;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25), 0 0 0 1px var(--border-active);
-}
-
-[data-theme='light'] .tf-segment button.active {
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.1), 0 0 0 1px var(--border-color);
+  box-shadow: var(--shadow-segment-active);
 }
 
 .ui-divider-v {

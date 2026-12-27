@@ -2,12 +2,12 @@
 .review-archives summary { display: flex; align-items: center; gap: 5px; list-style: none; }
 .review-archives summary::-webkit-details-marker { display: none; }
 .review-archives-panel {
-  position: absolute; right: 0; top: calc(100% + 8px); z-index: 30;
+  position: absolute; right: 0; top: calc(100% + 6px); z-index: 60;
   width: min(440px, calc(100vw - 24px)); padding: 14px;
   display: flex; flex-direction: column; gap: 10px; white-space: normal;
-  background: var(--bg-dark-800); color: var(--text-primary);
-  border: 1px solid var(--border-color); border-radius: var(--radius-sm);
-  box-shadow: var(--shadow-main); font-size: 12px;
+  background: var(--tcw-bg-elevated, var(--surface-elevated)); color: var(--text-primary);
+  border: 1px solid var(--tcw-border-strong, var(--border-color)); border-radius: var(--radius-md);
+  box-shadow: var(--shadow-pop); font-size: 12px;
 }
 .review-archives-panel > strong { overflow-wrap: anywhere; }
 .review-archives-panel > span, .review-archives-panel small { color: var(--text-muted); }

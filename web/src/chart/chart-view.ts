@@ -16,33 +16,45 @@ export type LogicalRange = { from: number; to: number };
 type ViewListener = (range: LogicalRange | null) => void;
 const timeframes = { '1': '1m', '5': '5m', '15': '15m', '60': '1h', '240': '4h', D: '1d', W: '1w' } as const;
 
-/** Graphite is the widget's own look, so it supplies the candle colours; the
- * volume bars take those same up/down colours instead of the look's neutral
- * grey, keeping the two in step in both themes. */
+/** TradingView-inspired dark and light palettes: deep slate canvas in dark mode,
+ * crisp white canvas in light mode, classic teal/coral candles and soft gridlines. */
+const TV_UP = '#089981';
+const TV_DOWN = '#f23645';
+
 const chartThemes: Record<'dark' | 'light', Theme> = {
   dark: {
     ...GRAPHITE_DARK_THEME,
-    background: '#0f1513',
-    grid: 'transparent',
-    axisLine: '#24322d',
-    axisLabel: '#879b91',
-    axisLabelBackground: '#1d2824',
-    text: '#e9f0ec',
-    textSecondary: '#98aba1',
-    volumeUp: GRAPHITE_DARK_THEME.candleUp,
-    volumeDown: GRAPHITE_DARK_THEME.candleDown,
+    background: '#131722',
+    grid: 'rgba(42, 46, 57, 0.45)',
+    crosshair: '#758696',
+    axisLine: '#2a2e39',
+    axisLabel: '#9598a1',
+    axisLabelBackground: '#2a2e39',
+    text: '#d1d4dc',
+    textSecondary: '#787b86',
+    candleUp: TV_UP,
+    candleDown: TV_DOWN,
+    candleUpWick: TV_UP,
+    candleDownWick: TV_DOWN,
+    volumeUp: TV_UP,
+    volumeDown: TV_DOWN,
   },
   light: {
     ...GRAPHITE_LIGHT_THEME,
-    background: '#fffdf8',
-    grid: 'transparent',
-    axisLine: '#ddd5c4',
-    axisLabel: '#6f7569',
-    axisLabelBackground: '#efe9dc',
-    text: '#20231e',
-    textSecondary: '#5a6055',
-    volumeUp: GRAPHITE_LIGHT_THEME.candleUp,
-    volumeDown: GRAPHITE_LIGHT_THEME.candleDown,
+    background: '#ffffff',
+    grid: '#f0f3fa',
+    crosshair: '#9598a1',
+    axisLine: '#e0e3eb',
+    axisLabel: '#787b86',
+    axisLabelBackground: '#131722',
+    text: '#131722',
+    textSecondary: '#5d606b',
+    candleUp: TV_UP,
+    candleDown: TV_DOWN,
+    candleUpWick: TV_UP,
+    candleDownWick: TV_DOWN,
+    volumeUp: TV_UP,
+    volumeDown: TV_DOWN,
   },
 };
 
@@ -86,6 +98,8 @@ export class ChartView {
   readonly widget: ChartWidget;
   readonly engine: Chart;
   readonly plot: HTMLElement;
+  readonly toolbarStart: HTMLElement | null;
+  readonly toolbarLeft: HTMLElement | null;
   readonly actions: HTMLElement | null;
   private readonly stopIndicators: () => void;
   private frame?: FrameScale;
@@ -113,17 +127,17 @@ export class ChartView {
         'menu.chart.timezone': false, 'sidebar.stayInDrawing': false,
         tradeButtons: false, orderTicket: false, bracketOrders: false, shareView: false,
         'menu.chart.order': false, 'menu.drawing.order': false, 'menu.chart.orderTicket': false,
-        commandPalette: false, 'toolbar.screenshot': false,
+        commandPalette: false, 'toolbar.screenshot': false, favoritesBar: false,
       },
       chartTypes: ['candlestick', 'hollowCandle', 'bar', 'line', 'area', 'heikinAshi', 'baseline', 'stepLine'],
       chartOptions: {
         timeZone: 'Asia/Shanghai', numberLocale: 'zh-CN', freePan: true, panLimits: { minVisibleBars: 1 },
-        grid: { visible: false },
+        grid: { visible: true },
         timeFormatter: (ms, { kind }) => kind === 'crosshair'
           ? formatChartTime(ms, this.interval) : formatChartTickTime(ms, this.interval),
         features: {
           trading: false, tradingContextMenu: false, alerts: false, barCountdown: false,
-          crosshairTooltip: false, grid: false, volume, legend: false, watermark: false, sessionBreaks: false,
+          crosshairTooltip: false, grid: true, volume, legend: false, watermark: false, sessionBreaks: false,
         },
       },
       plugins: [{ kind: 'overlay', plugin: {
@@ -136,6 +150,18 @@ export class ChartView {
     matchVolumeColors(this.engine);
     this.plot = this.widget.getSlot('chart')!.parentElement!;
     this.plot.dataset.reviewPlot = 'true';
+    const toolbarEl = host.querySelector<HTMLElement>('.tcw-toolbar');
+    if (toolbarEl) {
+      const startSlot = document.createElement('div');
+      startSlot.className = 'tcw-toolbar-host tcw-toolbar-start';
+      const sep = document.createElement('div');
+      sep.className = 'tcw-toolbar-sep tcw-toolbar-start-sep';
+      toolbarEl.prepend(startSlot, sep);
+      this.toolbarStart = startSlot;
+    } else {
+      this.toolbarStart = null;
+    }
+    this.toolbarLeft = this.widget.getSlot('toolbar.left');
     this.actions = this.widget.getSlot('toolbar.right');
     this.widget.setData([]);
     this.stopIndicators = restoreIndicators(this.engine, scope);

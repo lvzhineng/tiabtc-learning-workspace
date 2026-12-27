@@ -2,15 +2,32 @@
   gap: 8px;
 }
 
-.posrev-view-switch {
-  margin-left: auto;
-  display: flex;
+/* Shared segmented control primitive (view switch & detail drawer tabs) */
+.posrev-view-switch,
+.posrev-detail-tabs {
   gap: 2px;
   padding: 2px;
-  flex-shrink: 0;
   border: 1px solid var(--border-color);
   border-radius: 9px;
   background: var(--bg-dark-700);
+}
+
+.posrev-view-switch {
+  margin-left: auto;
+  display: flex;
+  flex-shrink: 0;
+}
+
+.posrev-view-switch button,
+.posrev-detail-tabs button {
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-muted);
+  font-family: inherit;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
 }
 
 .posrev-view-switch button {
@@ -19,30 +36,20 @@
   gap: 5px;
   height: 24px;
   padding: 0 9px;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--text-muted);
-  font-family: inherit;
   font-size: 11.5px;
-  font-weight: 500;
-  cursor: pointer;
-  transition: background 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
 }
 
-.posrev-view-switch button:hover:not(.active) {
+.posrev-view-switch button:hover:not(.active),
+.posrev-detail-tabs button:hover {
   color: var(--text-primary);
 }
 
-.posrev-view-switch button.active {
+.posrev-view-switch button.active,
+.posrev-detail-tabs button.active {
   color: var(--text-primary);
   font-weight: 600;
   background: var(--bg-dark-800);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25), 0 0 0 1px var(--border-active);
-}
-
-[data-theme='light'] .posrev-view-switch button.active {
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.1), 0 0 0 1px var(--border-color);
+  box-shadow: var(--shadow-segment-active);
 }
 
 .posrev-credentials {
@@ -88,15 +95,25 @@
 }
 
 .posrev-exchange-badge.gate {
-  color: #22d3ee;
-  border-color: color-mix(in srgb, #22d3ee 45%, var(--border-color));
-  background: color-mix(in srgb, #22d3ee 12%, var(--bg-dark-800));
+  --exchange-tone: #22d3ee;
+  color: var(--exchange-tone);
+  border-color: color-mix(in srgb, var(--exchange-tone) 45%, var(--border-color));
+  background: color-mix(in srgb, var(--exchange-tone) 12%, var(--bg-dark-800));
 }
 
 .posrev-exchange-badge.bitget {
-  color: #60a5fa;
-  border-color: color-mix(in srgb, #60a5fa 45%, var(--border-color));
-  background: color-mix(in srgb, #60a5fa 12%, var(--bg-dark-800));
+  --exchange-tone: #60a5fa;
+  color: var(--exchange-tone);
+  border-color: color-mix(in srgb, var(--exchange-tone) 45%, var(--border-color));
+  background: color-mix(in srgb, var(--exchange-tone) 12%, var(--bg-dark-800));
+}
+
+[data-theme='light'] .posrev-exchange-badge.gate {
+  --exchange-tone: #0e7490;
+}
+
+[data-theme='light'] .posrev-exchange-badge.bitget {
+  --exchange-tone: #1d4ed8;
 }
 
 .posrev-credentials p,
@@ -129,18 +146,19 @@
   width: fit-content;
   height: 28px;
   padding: 0 10px;
-  border: 1px solid var(--accent-blue);
+  border: 1px solid var(--accent-solid);
   border-radius: var(--radius-sm);
-  background: var(--accent-blue);
+  background: var(--accent-solid);
   color: #fff;
   font-size: 12px;
   font-weight: 600;
   text-decoration: none;
-  transition: background 0.15s ease;
+  transition: background 0.15s ease, border-color 0.15s ease;
 }
 
 .posrev-invite-cta:hover {
-  background: var(--accent-blue-hover);
+  background: var(--accent-solid-hover);
+  border-color: var(--accent-solid-hover);
 }
 
 .posrev-invite-empty {
@@ -185,7 +203,9 @@
 }
 
 .posrev-credentials input:focus,
-.posrev-credential-block input:focus {
+.posrev-credential-block input:focus,
+.posrev-annotate textarea:focus,
+.posrev-tag-create input:focus {
   outline: none;
   border-color: var(--accent-blue);
   box-shadow: var(--focus-ring);
@@ -268,14 +288,18 @@
   gap: 6px;
 }
 
-.posrev-side-badge {
+.posrev-side-badge,
+.posrev-open-badge {
   display: inline-flex;
   align-items: center;
   padding: 1px 6px;
   border-radius: 4px;
   font-size: 10px;
-  font-weight: 600;
   line-height: 14px;
+}
+
+.posrev-side-badge {
+  font-weight: 600;
   letter-spacing: 0.02em;
 }
 
@@ -290,14 +314,8 @@
 }
 
 .posrev-open-badge {
-  display: inline-flex;
-  align-items: center;
-  padding: 1px 6px;
-  border-radius: 4px;
   background: var(--accent-soft-strong);
-  color: var(--accent-blue);
-  font-size: 10px;
-  line-height: 14px;
+  color: var(--accent-text);
 }
 
 .posrev-row-time {
@@ -469,7 +487,7 @@
   min-width: 0;
   border-left: 1px solid var(--border-color);
   background: var(--surface-elevated);
-  box-shadow: -18px 0 40px -12px rgb(0 0 0 / 35%);
+  box-shadow: var(--shadow-drawer);
   animation: posrevDrawerIn 0.24s var(--ease-out);
 }
 
@@ -557,31 +575,14 @@
   z-index: 2;
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 2px;
   margin: 10px 12px;
-  padding: 2px;
-  border: 1px solid var(--border-color);
-  border-radius: 9px;
-  background: var(--bg-dark-700);
   box-shadow: 0 0 0 10px var(--surface-elevated);
 }
 
 .posrev-detail-tabs button {
   height: 28px;
   padding: 0 6px;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--text-muted);
-  font-family: inherit;
   font-size: 12px;
-  font-weight: 500;
-  cursor: pointer;
-  transition: background 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
-}
-
-.posrev-detail-tabs button:hover {
-  color: var(--text-primary);
 }
 
 .posrev-detail-tabs + .posrev-metrics-grid {
@@ -604,17 +605,6 @@
 
 .posrev-overview .posrev-detail-section-title {
   margin-bottom: 8px;
-}
-
-.posrev-detail-tabs button.active {
-  background: var(--bg-dark-800);
-  color: var(--text-primary);
-  font-weight: 600;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25), 0 0 0 1px var(--border-active);
-}
-
-[data-theme='light'] .posrev-detail-tabs button.active {
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.1), 0 0 0 1px var(--border-color);
 }
 
 .posrev-detail-drawer .posrev-metrics-grid {
@@ -721,21 +711,25 @@
   flex: 0 0 auto;
 }
 
-.posrev-venue-badge {
-  position: absolute;
-  top: 40px;
-  right: 10px;
-  z-index: 7;
+.posrev-venue-badge,
+.posrev-copy-chart {
   display: inline-flex;
   align-items: center;
   height: 26px;
   padding: 0 10px;
   border: 1px solid var(--border-color);
-  border-radius: 999px;
   background: color-mix(in srgb, var(--surface-elevated) 90%, transparent);
   backdrop-filter: blur(6px);
-  color: var(--text-muted);
   font-size: 11px;
+}
+
+.posrev-venue-badge {
+  position: absolute;
+  top: 40px;
+  right: 10px;
+  z-index: 7;
+  border-radius: 999px;
+  color: var(--text-muted);
   pointer-events: none;
 }
 
@@ -761,15 +755,8 @@
   top: 8px;
   right: 10px;
   z-index: 8;
-  display: inline-flex;
-  align-items: center;
   gap: 5px;
-  height: 26px;
-  padding: 0 10px;
-  border: 1px solid var(--border-color);
   border-radius: var(--radius-sm);
-  background: color-mix(in srgb, var(--surface-elevated) 90%, transparent);
-  backdrop-filter: blur(6px);
   color: var(--text-secondary);
   font: inherit;
   font-size: 11px;
@@ -801,7 +788,7 @@
 .posrev-chart-controls .posrev-copy-chart.active {
   background: var(--accent-soft-strong);
   border-color: var(--accent-line);
-  color: var(--accent-blue);
+  color: var(--accent-text);
   font-weight: 600;
 }
 
@@ -884,12 +871,6 @@
   font-size: 12.5px;
   line-height: 1.6;
   transition: border-color 0.15s ease, box-shadow 0.15s ease;
-}
-
-.posrev-annotate textarea:focus {
-  outline: none;
-  border-color: var(--accent-blue);
-  box-shadow: var(--focus-ring);
 }
 
 .posrev-tags {
@@ -983,12 +964,6 @@
   transition: border-color 0.15s ease, box-shadow 0.15s ease;
 }
 
-.posrev-tag-create input:focus {
-  outline: none;
-  border-color: var(--accent-blue);
-  box-shadow: var(--focus-ring);
-}
-
 .posrev-tag-create button {
   height: 28px;
   padding: 0 12px;
@@ -1044,7 +1019,7 @@
   padding: 2px 0;
   border: none;
   background: transparent;
-  color: var(--accent-blue);
+  color: var(--accent-text);
   font: inherit;
   font-size: 11px;
   cursor: pointer;
@@ -1198,12 +1173,12 @@
 
 .posrev-fill-row.kind-open .posrev-fill-kind,
 .posrev-fill-row.kind-scaleIn .posrev-fill-kind {
-  color: #089981;
+  color: var(--accent-green);
 }
 
 .posrev-fill-row.kind-reduce .posrev-fill-kind,
 .posrev-fill-row.kind-close .posrev-fill-kind {
-  color: #f23645;
+  color: var(--accent-red);
 }
 
 .posrev-fill-time {
@@ -1223,11 +1198,11 @@
 }
 
 .posrev-fill-pnl.profit {
-  color: #089981;
+  color: var(--accent-green);
 }
 
 .posrev-fill-pnl.loss {
-  color: #f23645;
+  color: var(--accent-red);
 }
 .posrev-copy-chart.posrev-export-card { right: 130px; }
 
@@ -1242,7 +1217,7 @@
 }
 
 .posrev-import-status small { color: var(--text-muted); }
-.posrev-import-status small.loss { grid-column: 1 / -1; color: #f23645; }
+.posrev-import-status small.loss { grid-column: 1 / -1; color: var(--accent-red); }
 .posrev-import-status button {
   display: inline-flex;
   align-items: center;
@@ -1251,7 +1226,7 @@
   border: 1px solid var(--border-color);
   border-radius: 5px;
   color: var(--text-primary);
-  background: var(--bg-secondary);
+  background: var(--bg-dark-700);
   cursor: pointer;
 }
 .posrev-import-status button:disabled { opacity: 0.5; cursor: default; }
@@ -1335,7 +1310,7 @@
 .posrev-filter-toggle.active {
   border-color: var(--accent-line);
   background: var(--accent-soft);
-  color: var(--accent-blue);
+  color: var(--accent-text);
 }
 
 .posrev-filter-badge {
@@ -1370,7 +1345,7 @@
   border: 1px solid var(--accent-line);
   border-radius: 999px;
   background: var(--accent-soft);
-  color: var(--accent-blue);
+  color: var(--accent-text);
   font-size: 11px;
   cursor: pointer;
 }
@@ -1427,5 +1402,5 @@
 
 .posrev-drawer-reset:hover {
   border-color: var(--accent-line);
-  color: var(--accent-blue);
+  color: var(--accent-text);
 }

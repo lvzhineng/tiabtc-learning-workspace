@@ -93,51 +93,6 @@
   margin-inline-start: auto;
 }
 
-.review-toolbar {
-  height: auto;
-  min-height: 46px;
-  flex-wrap: nowrap;
-  background: var(--bg-dark-800);
-  border-bottom: 1px solid var(--border-color);
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 7px 12px;
-  gap: 12px;
-  flex-shrink: 0;
-}
-
-.review-toolbar-left,
-.review-toolbar-right {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-  flex-wrap: nowrap;
-}
-
-.review-toolbar-left {
-  flex: 1;
-  overflow-x: auto;
-  scrollbar-width: thin;
-}
-
-.review-toolbar .tf-segment {
-  max-width: 100%;
-  overflow-x: auto;
-  flex-shrink: 0;
-}
-
-.review-toolbar .tf-segment button {
-  flex-shrink: 0;
-}
-
-.review-toolbar-left > *,
-.review-toolbar-right {
-  flex-shrink: 0;
-  white-space: nowrap;
-}
-
 .review-toolbar-more {
   position: relative;
 }
@@ -151,16 +106,15 @@
 }
 
 .review-toolbar-more[open] summary {
-  border-color: var(--accent-line);
-  background: var(--accent-soft);
-  color: var(--text-primary);
+  background: var(--tcw-active-bg, var(--accent-soft));
+  color: var(--tcw-text, var(--text-primary));
 }
 
 .review-toolbar-options {
   position: absolute;
-  top: calc(100% + 8px);
+  top: calc(100% + 6px);
   right: 0;
-  z-index: 30;
+  z-index: 60;
   width: min(340px, calc(100vw - 24px));
   box-sizing: border-box;
   padding: 12px;
@@ -168,8 +122,8 @@
   flex-direction: column;
   gap: 12px;
   white-space: normal;
-  background: var(--surface-elevated);
-  border: 1px solid var(--border-color);
+  background: var(--tcw-bg-elevated, var(--surface-elevated));
+  border: 1px solid var(--tcw-border-strong, var(--border-color));
   border-radius: var(--radius-md);
   box-shadow: var(--shadow-pop);
 }
@@ -179,7 +133,7 @@
   flex-wrap: wrap;
   gap: 8px;
   padding-top: 12px;
-  border-top: 1px solid var(--border-color);
+  border-top: 1px solid var(--tcw-border, var(--border-color));
 }
 
 .review-toolbar-options .replay-bookmarks select {
@@ -187,45 +141,475 @@
   max-width: 100%;
 }
 
+/* Floating TradingView-style OHLC readout overlaid inside chart top-left */
 .chart-readout-bar {
-  display: flex;
+  position: absolute;
+  top: 6px;
+  left: 8px;
+  z-index: 4;
+  max-width: calc(100% - 92px);
+  display: inline-flex;
   align-items: center;
   flex-wrap: wrap;
-  flex-shrink: 0;
-  gap: 4px 16px;
-  min-height: 32px;
-  padding: 6px 12px;
-  border-bottom: 1px solid var(--border-color);
-  background: var(--bg-dark-800);
-  color: var(--text-secondary);
-  font: 12px/1.5 var(--font-mono);
+  gap: 4px 10px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--tcw-bg, #131722) 78%, transparent);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+  color: var(--tcw-text-dim, var(--text-secondary));
+  font: 12px/1.45 var(--font-mono);
   font-variant-numeric: tabular-nums;
+  pointer-events: auto;
+  user-select: text;
 }
 
 .chart-readout-bar > div {
   white-space: nowrap;
 }
 
-.free-replay-overlay {
-  position: fixed;
-  inset: 0;
-  z-index: 120;
-  display: flex;
+.chart-readout-symbol {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  color: var(--tcw-text, var(--text-primary));
+  font-family: var(--font-family);
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+
+.chart-readout-tf {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--tcw-text-muted, var(--text-muted));
+}
+
+.chart-readout-time {
+  color: var(--tcw-text-muted, var(--text-muted));
+  font-size: 11.5px;
+}
+
+.chart-readout-ohlc {
+  display: inline-flex;
   align-items: center;
-  justify-content: center;
-  padding: 16px;
-  background: rgba(0, 0, 0, 0.65);
-  backdrop-filter: blur(4px);
+  gap: 8px;
 }
 
-.free-replay-dialog {
-  max-height: calc(100dvh - 32px);
-  overflow-y: auto;
+.chart-readout-ohlc strong {
+  font-weight: 500;
 }
 
-.free-replay-controls {
-  max-width: 100%;
-  flex-wrap: wrap;
+.chart-readout-key {
+  font-style: normal;
+  color: var(--tcw-text-muted, var(--text-muted));
+  margin-right: 1px;
+}
+
+.chart-readout-bar .is-up {
+  color: #089981;
+}
+
+.chart-readout-bar .is-down {
+  color: #f23645;
+}
+
+.chart-readout-change {
+  font-weight: 500;
+}
+
+.chart-readout-vol {
+  color: var(--tcw-text-dim, var(--text-secondary));
+}
+
+.chart-readout-empty {
+  color: var(--tcw-text-muted, var(--text-muted));
+}
+
+/* TradingView unified chart chrome & single-row toolbar overrides */
+.chart-canvas-stack .tcw-root {
+  --tcw-bg: #131722;
+  --tcw-bg-surface: #131722;
+  --tcw-bg-elevated: #1e222d;
+  --tcw-bg-overlay: rgba(19, 23, 34, 0.72);
+  --tcw-border: #2a2e39;
+  --tcw-border-strong: #363a45;
+  --tcw-divider: #2a2e39;
+  --tcw-text: #d1d4dc;
+  --tcw-text-dim: #9598a1;
+  --tcw-text-muted: #787b86;
+  --tcw-accent: #2962ff;
+  --tcw-accent-fill: #2962ff;
+  --tcw-accent-hover: #3b71ff;
+  --tcw-accent-soft: rgba(41, 98, 255, 0.16);
+  --tcw-accent-glow: rgba(41, 98, 255, 0.24);
+  --tcw-accent-line: rgba(41, 98, 255, 0.6);
+  --tcw-hover-bg: #2a2e39;
+  --tcw-active-bg: rgba(41, 98, 255, 0.18);
+  --tcw-green: #089981;
+  --tcw-green-soft: rgba(8, 153, 129, 0.14);
+  --tcw-red: #f23645;
+  --tcw-red-soft: rgba(242, 54, 69, 0.14);
+  --tcw-toolbar-h: 40px;
+  --tcw-control-h: 28px;
+  --tcw-sidebar-w: 44px;
+  --tcw-control-radius: 4px;
+  --tcw-radius-sm: 4px;
+  --tcw-radius: 6px;
+  background: #131722;
+  color: #d1d4dc;
+}
+
+[data-theme='light'] .chart-canvas-stack .tcw-root {
+  --tcw-bg: #ffffff;
+  --tcw-bg-surface: #ffffff;
+  --tcw-bg-elevated: #ffffff;
+  --tcw-bg-overlay: rgba(255, 255, 255, 0.78);
+  --tcw-border: #e0e3eb;
+  --tcw-border-strong: #d1d4dc;
+  --tcw-divider: #e0e3eb;
+  --tcw-text: #131722;
+  --tcw-text-dim: #5d606b;
+  --tcw-text-muted: #787b86;
+  --tcw-accent: #2962ff;
+  --tcw-accent-fill: #2962ff;
+  --tcw-accent-hover: #1e53e5;
+  --tcw-accent-soft: rgba(41, 98, 255, 0.1);
+  --tcw-accent-glow: rgba(41, 98, 255, 0.18);
+  --tcw-accent-line: rgba(41, 98, 255, 0.5);
+  --tcw-hover-bg: #f0f3fa;
+  --tcw-active-bg: rgba(41, 98, 255, 0.12);
+  --tcw-green: #089981;
+  --tcw-red: #f23645;
+  background: #ffffff;
+  color: #131722;
+}
+
+.chart-canvas-stack .tcw-toolbar {
+  padding: 0 8px;
+  gap: 2px;
+  border-bottom: 1px solid var(--tcw-border);
+  background: var(--tcw-bg-surface);
+}
+
+.chart-canvas-stack .tcw-toolbar-start:empty + .tcw-toolbar-start-sep {
+  display: none;
+}
+
+.chart-canvas-stack .tcw-toolbar-host {
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.chart-canvas-stack .tcw-toolbar .tcw-toolbar-sep {
+  margin: 0 5px;
+  height: 18px;
+}
+
+/* Offset native indicator legend cleanly below the floating OHLC readout in review workspaces */
+.review-workspace .tcw-ind-legend {
+  margin-top: 30px;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .chart-canvas-stack .tcw-ind-legend-row:not(.tcw-ind-legend-row--pane) {
+    min-height: 20px;
+    padding: 0 6px;
+    font-size: 11.5px;
+    line-height: 20px;
+  }
+
+  .chart-canvas-stack .tcw-ind-legend-act,
+  .chart-canvas-stack .tcw-ind-legend-toggle {
+    min-width: 20px;
+    min-height: 20px;
+  }
+}
+
+/* Flat TradingView-style controls inside the unified top toolbar */
+.tcw-toolbar .review-symbol-trigger {
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--tcw-text);
+  font-size: 13px;
+  font-weight: 700;
+  gap: 6px;
+}
+
+.tcw-toolbar .review-symbol-trigger:hover,
+.tcw-toolbar .review-symbol-trigger:focus-visible {
+  border-color: transparent;
+  background: var(--tcw-hover-bg);
+}
+
+.tcw-toolbar .review-tv-tf {
+  padding: 0;
+  gap: 1px;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+}
+
+.tcw-toolbar .review-tv-tf button {
+  height: 28px;
+  padding: 0 7px;
+  border-radius: 4px;
+  color: var(--tcw-text-dim);
+  font-size: 12.5px;
+  font-weight: 500;
+}
+
+.tcw-toolbar .review-tv-tf button:hover:not(:disabled) {
+  background: var(--tcw-hover-bg);
+  color: var(--tcw-text);
+}
+
+.tcw-toolbar .review-tv-tf button.active {
+  background: var(--tcw-active-bg);
+  color: var(--tcw-accent);
+  font-weight: 600;
+  box-shadow: none;
+}
+
+.tcw-toolbar .tv-toolbar-btn,
+.tcw-toolbar .review-archives > summary {
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--tcw-text-dim);
+  font-size: 12px;
+  font-weight: 500;
+  gap: 5px;
+}
+
+.tcw-toolbar .tv-toolbar-btn:hover:not(:disabled),
+.tcw-toolbar .review-archives > summary:hover,
+.tcw-toolbar .review-archives[open] > summary {
+  border-color: transparent;
+  background: var(--tcw-hover-bg);
+  color: var(--tcw-text);
+}
+
+.tcw-toolbar .tv-toolbar-icon-btn {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--tcw-text-dim);
+}
+
+.tcw-toolbar .tv-toolbar-icon-btn:hover:not(:disabled) {
+  border-color: transparent;
+  background: var(--tcw-hover-bg);
+  color: var(--tcw-text);
+}
+
+.random-replay-progress {
+  font-size: 11.5px;
+  color: var(--tcw-text-muted, var(--text-muted));
+  white-space: nowrap;
+}
+
+.tcw-toolbar .free-replay-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  min-width: 0;
+}
+
+.free-replay-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 4px;
+  border: 1px solid color-mix(in srgb, var(--accent-orange) 36%, var(--tcw-border, var(--border-color)));
+  background: color-mix(in srgb, var(--accent-orange) 11%, transparent);
+  color: var(--tcw-text, var(--text-primary));
+  font-size: 11.5px;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.free-replay-status-pill.is-playing {
+  border-color: color-mix(in srgb, var(--tcw-green, #089981) 42%, var(--tcw-border, var(--border-color)));
+  background: color-mix(in srgb, var(--tcw-green, #089981) 12%, transparent);
+}
+
+.free-replay-status-pill.is-completed {
+  border-color: var(--tcw-border-strong, var(--border-color));
+  background: var(--tcw-hover-bg, var(--bg-dark-700));
+}
+
+.free-replay-status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--accent-orange);
+}
+
+.free-replay-status-pill.is-playing .free-replay-status-dot {
+  background: var(--tcw-green, #089981);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--tcw-green, #089981) 24%, transparent);
+}
+
+.free-replay-status-pill.is-completed .free-replay-status-dot {
+  background: var(--tcw-text-muted, var(--text-muted));
+}
+
+.free-replay-mode {
+  font-weight: 600;
+  color: var(--accent-orange);
+}
+
+.free-replay-status-pill.is-playing .free-replay-mode {
+  color: var(--tcw-green, #089981);
+}
+
+.free-replay-status-pill.is-completed .free-replay-mode {
+  color: var(--tcw-text-dim, var(--text-secondary));
+}
+
+.free-replay-cursor {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 11px;
+  color: var(--tcw-text-dim, var(--text-secondary));
+}
+
+.tcw-toolbar .free-replay-exit-inline {
+  color: var(--accent-orange);
+}
+
+.tcw-toolbar .free-replay-exit-inline:hover {
+  background: color-mix(in srgb, var(--accent-orange) 14%, transparent);
+  color: var(--accent-orange);
+}
+
+/* Responsive single-row toolbar adaptation without clipping right-aligned popovers */
+@media (max-width: 1280px) {
+  .chart-canvas-stack .tcw-toolbar {
+    padding: 0 6px;
+  }
+
+  .chart-canvas-stack .tcw-toolbar .tcw-toolbar-sep {
+    margin: 0 3px;
+  }
+
+  .tcw-toolbar .review-tv-tf button {
+    padding: 0 5px;
+    font-size: 12px;
+  }
+
+  .free-replay-status-pill {
+    padding: 0 6px;
+    gap: 5px;
+    font-size: 11px;
+  }
+}
+
+@media (max-width: 1180px) {
+  .chart-canvas-stack .tcw-toolbar {
+    padding: 0 4px;
+    gap: 1px;
+    min-width: 0;
+  }
+
+  .chart-canvas-stack .tcw-toolbar-host {
+    gap: 2px;
+  }
+
+  .chart-canvas-stack .tcw-toolbar-start {
+    min-width: 0;
+    flex-shrink: 1;
+  }
+
+  .chart-canvas-stack .tcw-toolbar .tcw-toolbar-sep {
+    margin: 0 2px;
+  }
+
+  .tcw-toolbar .review-symbol-trigger {
+    padding: 0 6px;
+    gap: 4px;
+    font-size: 12px;
+    max-width: 148px;
+    min-width: 0;
+  }
+
+  .tcw-toolbar .review-symbol-trigger > span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .tcw-toolbar .review-tv-tf {
+    min-width: 0;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .tcw-toolbar .review-tv-tf::-webkit-scrollbar {
+    display: none;
+  }
+
+  .tcw-toolbar .review-tv-tf button {
+    padding: 0 4.5px;
+    font-size: 11.5px;
+    flex-shrink: 0;
+  }
+
+  .tcw-toolbar .tv-toolbar-btn,
+  .tcw-toolbar .review-archives > summary {
+    padding: 0 6px;
+    gap: 4px;
+    font-size: 11.5px;
+  }
+
+  .tcw-toolbar .free-replay-exit-inline {
+    width: 28px;
+    padding: 0;
+    justify-content: center;
+  }
+
+  .tcw-toolbar .free-replay-exit-inline > span {
+    display: none;
+  }
+
+  .free-replay-cursor {
+    max-width: 150px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+}
+
+@media (max-width: 960px) {
+  .tcw-toolbar .review-symbol-trigger {
+    max-width: 116px;
+  }
+
+  .tcw-toolbar .free-replay-cursor {
+    display: none;
+  }
+
+  .tcw-toolbar .random-replay-control .tv-toolbar-btn:only-child {
+    width: 28px;
+    padding: 0;
+    justify-content: center;
+  }
+
+  .tcw-toolbar .random-replay-control .tv-toolbar-btn:only-child > span {
+    display: none;
+  }
 }
 
 .review-symbol-trigger {
@@ -604,132 +988,3 @@
 }
 .replay-bookmarks { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
 .replay-bookmarks select { max-width: 270px; }
-
-
-/* Free replay launcher & dialog styling */
-.free-replay-trigger-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  height: var(--control-height);
-  padding: 0 11px;
-  border: 1px solid color-mix(in srgb, var(--accent-orange) 58%, var(--border-color));
-  border-radius: var(--radius-sm);
-  background: color-mix(in srgb, var(--accent-orange) 10%, var(--bg-dark-700));
-  color: var(--accent-orange);
-  font-size: 12px;
-  font-weight: 600;
-  cursor: pointer;
-  white-space: nowrap;
-  transition: background 0.15s ease, border-color 0.15s ease;
-}
-
-.free-replay-trigger-btn:hover {
-  background: color-mix(in srgb, var(--accent-orange) 18%, var(--bg-dark-700));
-  border-color: var(--accent-orange);
-}
-
-.free-replay-dialog {
-  width: min(400px, calc(100vw - 32px));
-  padding: 20px;
-  border: 1px solid var(--border-color);
-  border-radius: var(--radius-lg);
-  background: var(--surface-elevated);
-  box-shadow: var(--shadow-pop);
-  color: var(--text-primary);
-}
-
-.free-replay-dialog-title {
-  margin: 0 0 8px;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 15px;
-  font-weight: 600;
-}
-
-.free-replay-dialog-desc {
-  margin: 0 0 16px;
-  font-size: 12.5px;
-  line-height: 1.55;
-  color: var(--text-secondary);
-}
-
-.free-replay-field {
-  margin-bottom: 14px;
-}
-
-.free-replay-label-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  margin-bottom: 6px;
-}
-
-.free-replay-label {
-  display: block;
-  margin-bottom: 6px;
-  font-size: 12px;
-  color: var(--text-muted);
-}
-
-.free-replay-label-row .free-replay-label {
-  margin-bottom: 0;
-}
-
-.free-replay-presets {
-  display: inline-flex;
-  gap: 4px;
-}
-
-.free-replay-presets button {
-  padding: 2px 7px;
-  border: 1px solid var(--border-color);
-  border-radius: 999px;
-  background: var(--bg-dark-700);
-  color: var(--text-secondary);
-  font-size: 10.5px;
-  cursor: pointer;
-  transition: border-color 0.15s ease, color 0.15s ease;
-}
-
-.free-replay-presets button:hover {
-  border-color: var(--accent-line);
-  color: var(--accent-blue);
-}
-
-.free-replay-input {
-  width: 100%;
-  font-variant-numeric: tabular-nums;
-}
-
-.free-replay-input-accent {
-  border-color: var(--accent-line);
-}
-
-.free-replay-error {
-  margin-top: 7px;
-  color: var(--accent-red);
-  font-size: 12px;
-}
-
-.free-replay-dialog-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 8px;
-  margin-top: 18px;
-}
-
-.free-replay-start-btn {
-  background: var(--accent-orange);
-  border-color: var(--accent-orange);
-  color: #fff;
-  font-weight: 600;
-}
-
-.free-replay-start-btn:hover {
-  background: color-mix(in srgb, var(--accent-orange) 86%, #000);
-  border-color: color-mix(in srgb, var(--accent-orange) 86%, #000);
-  color: #fff;
-}

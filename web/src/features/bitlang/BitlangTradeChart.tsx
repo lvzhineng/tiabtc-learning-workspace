@@ -1,5 +1,5 @@
 import type { TradingSession } from '@/chart/trading-sessions';
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Copy, Eye, EyeOff, RefreshCw } from 'lucide-react';
 import { buildTradeMarkers, type TradeMarkerEvent } from '@/chart/system-marker';
 import {
@@ -16,16 +16,8 @@ import {
 import { ChartCanvas } from '@/chart/ChartCanvas';
 import { useChartExport } from '@/chart/useChartExport';
 import { useReferencePriceOffset } from '@/chart/useReferencePriceOffset';
-import { mergeCandleWindow } from '@/chart/candle-retention';
+import { useTradeChartWindow } from '@/chart/useTradeChartWindow';
 import { formatPrice, pricePrecision } from '@/chart/chart-price';
-import {
-  createCandleEdgeLoadGuard,
-  recordEarlierCandleLoad,
-  recordLaterCandleLoad,
-  resetCandleEdgeLoadGuard,
-  shouldAttemptEarlierCandleLoad,
-  shouldAttemptLaterCandleLoad,
-} from '@/chart/candle-edge-load-guard';
 import { formatChartTime } from '@/chart/chart-time';
 import type { Candlestick } from '@/domain/candle';
 import { TIMEFRAME_DISPLAY_MAP, type ReviewTimeframe } from '@/domain/timeframe';
@@ -49,6 +41,7 @@ export const BitlangTradeChart = memo(function BitlangTradeChart({
   sessionBands,
   showWeekendBands,
   tagNames,
+  toolbarStart,
 }: {
   trade: AnnotatedBitlangTrade;
   symbolTrades: BitlangTrade[];
@@ -60,40 +53,66 @@ export const BitlangTradeChart = memo(function BitlangTradeChart({
   sessionBands: TradingSession[];
   showWeekendBands: boolean;
   tagNames: string[];
+  toolbarStart?: ReactNode;
 }) {
   const [hoveredCandle, setHoveredCandle] = useState<Candlestick | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [isLoadingEarlier, setIsLoadingEarlier] = useState(false);
-  const [isLoadingLater, setIsLoadingLater] = useState(false);
-  const [loadedContextKey, setLoadedContextKey] = useState('');
-  const [error, setError] = useState<string | null>(null);
-  const [warning, setWarning] = useState<string | null>(null);
-  const [reloadToken, setReloadToken] = useState(0);
   const chartRootRef = useRef<HTMLDivElement | null>(null);
-  const failedEdgeRef = useRef<'main' | 'earlier' | 'later' | null>(null);
-  const earlierRequestRef = useRef<AbortController | null>(null);
-  const laterRequestRef = useRef<AbortController | null>(null);
-  const edgeLoadGuardRef = useRef(createCandleEdgeLoadGuard());
-  const contextKeyRef = useRef('');
   const entryTimeMs = tradeEntryMs(trade);
   const exitTimeMs = tradeExitMs(trade);
   const symbol = bybitSymbol(trade.instrument);
   const chartContextKey = `${symbol}:${timeframe}:${entryTimeMs}:${exitTimeMs}:${trade.id}`;
-  const [candles, setCandles] = useState<Candlestick[]>(() => {
-    const window = boundedTradeWindowMs(entryTimeMs, exitTimeMs, timeframe);
-    const cached = sliceCachedCandleWindow(
-      'bitlang',
-      symbol,
-      timeframe,
-      window.fromMs,
-      window.toMs
-    );
-    return cached?.candles ?? [];
+
+  const handleContextReset = useCallback(() => {
+    setHoveredCandle(null);
+  }, []);
+
+  const {
+    candles,
+    contextReady,
+    chartLoading,
+    isLoadingEarlier,
+    isLoadingLater,
+    retrying,
+    error: chartError,
+    warning: chartWarning,
+    loadEarlier,
+    loadLater,
+    retryLoad,
+  } = useTradeChartWindow({
+    contextKey: chartContextKey,
+    timeframe,
+    initialVenue: 'bybit',
+    getInitialCache: () => {
+      const window = boundedTradeWindowMs(entryTimeMs, exitTimeMs, timeframe);
+      const cached = sliceCachedCandleWindow(
+        'bitlang',
+        symbol,
+        timeframe,
+        window.fromMs,
+        window.toMs
+      );
+      return cached
+        ? {
+            candles: cached.candles,
+            venue: cached.venue,
+            truncated: window.truncated,
+          }
+        : null;
+    },
+    fetchMain: (signal) =>
+      fetchBitlangTradeCandles(symbol, timeframe, entryTimeMs, exitTimeMs, signal),
+    fetchEarlier: (beforeMs, signal) =>
+      fetchBitlangEarlierCandles(symbol, timeframe, beforeMs, 500, signal),
+    fetchLater: (afterMs, signal) =>
+      fetchBitlangLaterCandles(symbol, timeframe, afterMs, 500, signal),
+    emptyErrorMessage: 'Bybit 未返回该时间范围的 K 线',
+    mainErrorMessage: 'K 线加载失败',
+    onContextReset: handleContextReset,
   });
+
   const drawingWorkspace = useDrawingWorkspace(symbol, timeframe, 'bitlang', {
     tradeId: trade.id,
   });
-  const contextReady = loadedContextKey === chartContextKey;
   const calibrationSamples = useMemo(() => [
     { timeMs: entryTimeMs, price: trade.entryPrice },
     { timeMs: exitTimeMs, price: trade.exitPrice },
@@ -112,215 +131,6 @@ export const BitlangTradeChart = memo(function BitlangTradeChart({
     note: trade.note, tags: tagNames, sourceNote: trade.sourceNote,
   });
 
-  useEffect(() => {
-    earlierRequestRef.current?.abort();
-    laterRequestRef.current?.abort();
-    earlierRequestRef.current = null;
-    laterRequestRef.current = null;
-    const controller = new AbortController();
-    contextKeyRef.current = chartContextKey;
-    setHoveredCandle(null);
-    setIsLoadingEarlier(false);
-    setIsLoadingLater(false);
-    setError(null);
-    setWarning(null);
-    failedEdgeRef.current = null;
-    resetCandleEdgeLoadGuard(edgeLoadGuardRef.current);
-
-    const window = boundedTradeWindowMs(entryTimeMs, exitTimeMs, timeframe);
-    const cached = sliceCachedCandleWindow(
-      'bitlang',
-      symbol,
-      timeframe,
-      window.fromMs,
-      window.toMs
-    );
-    if (cached?.candles.length) {
-      setCandles(cached.candles);
-      setLoadedContextKey(chartContextKey);
-      setLoading(false);
-    } else {
-      setCandles([]);
-      setLoadedContextKey('');
-      setLoading(true);
-    }
-
-    fetchBitlangTradeCandles(
-      symbol,
-      timeframe,
-      entryTimeMs,
-      exitTimeMs,
-      controller.signal
-    )
-      .then((batch) => {
-        if (
-          controller.signal.aborted ||
-          contextKeyRef.current !== chartContextKey
-        ) {
-          return;
-        }
-        setCandles(batch.candles);
-        setLoadedContextKey(chartContextKey);
-        setWarning(batch.warning);
-        setError(!batch.candles.length ? 'Bybit 未返回该时间范围的 K 线' : null);
-      })
-      .catch((cause) => {
-        if (
-          !controller.signal.aborted &&
-          contextKeyRef.current === chartContextKey
-        ) {
-          failedEdgeRef.current = 'main';
-          setError(cause instanceof Error ? cause.message : 'K 线加载失败');
-          setLoadedContextKey(chartContextKey);
-        }
-      })
-      .finally(() => {
-        if (
-          !controller.signal.aborted &&
-          contextKeyRef.current === chartContextKey
-        ) {
-          setLoading(false);
-        }
-      });
-    return () => {
-      controller.abort();
-      earlierRequestRef.current?.abort();
-      laterRequestRef.current?.abort();
-    };
-  }, [chartContextKey, entryTimeMs, exitTimeMs, reloadToken, symbol, timeframe]);
-
-  const loadEarlier = useCallback(() => {
-    if (
-      loading ||
-      isLoadingEarlier ||
-      candles.length === 0 ||
-      earlierRequestRef.current
-    ) {
-      return;
-    }
-    const earliestTimestamp = candles[0].timestampMs;
-    if (!shouldAttemptEarlierCandleLoad(edgeLoadGuardRef.current, earliestTimestamp)) {
-      return;
-    }
-    const controller = new AbortController();
-    const requestContextKey = contextKeyRef.current;
-    earlierRequestRef.current = controller;
-    setIsLoadingEarlier(true);
-    void fetchBitlangEarlierCandles(
-      symbol,
-      timeframe,
-      earliestTimestamp,
-      500,
-      controller.signal
-    )
-      .then((batch) => {
-        if (
-          !controller.signal.aborted &&
-          contextKeyRef.current === requestContextKey
-        ) {
-          recordEarlierCandleLoad(
-            edgeLoadGuardRef.current,
-            earliestTimestamp,
-            batch.candles,
-            Boolean(batch.warning)
-          );
-          setCandles((current) => mergeCandleWindow(current, batch.candles, 'before'));
-          if (batch.warning) setWarning(batch.warning);
-          setError(null);
-          failedEdgeRef.current = null;
-        }
-      })
-      .catch((cause) => {
-        if (!controller.signal.aborted) {
-          failedEdgeRef.current = 'earlier';
-          setError(
-            cause instanceof Error ? cause.message : '加载更早 K 线失败'
-          );
-        }
-      })
-      .finally(() => {
-        if (earlierRequestRef.current === controller) {
-          earlierRequestRef.current = null;
-          setIsLoadingEarlier(false);
-        }
-      });
-  }, [candles, isLoadingEarlier, loading, symbol, timeframe]);
-
-  const loadLater = useCallback(() => {
-    if (
-      loading ||
-      isLoadingLater ||
-      candles.length === 0 ||
-      laterRequestRef.current
-    ) {
-      return;
-    }
-    const latestTimestamp = candles[candles.length - 1].timestampMs;
-    if (!shouldAttemptLaterCandleLoad(edgeLoadGuardRef.current, latestTimestamp)) {
-      return;
-    }
-    const controller = new AbortController();
-    const requestContextKey = contextKeyRef.current;
-    laterRequestRef.current = controller;
-    setIsLoadingLater(true);
-    void fetchBitlangLaterCandles(
-      symbol,
-      timeframe,
-      latestTimestamp,
-      500,
-      controller.signal
-    )
-      .then((batch) => {
-        if (
-          !controller.signal.aborted &&
-          contextKeyRef.current === requestContextKey
-        ) {
-          recordLaterCandleLoad(
-            edgeLoadGuardRef.current,
-            latestTimestamp,
-            timeframe,
-            batch.candles,
-            Boolean(batch.warning)
-          );
-          setCandles((current) => mergeCandleWindow(current, batch.candles, 'after'));
-          if (batch.warning) setWarning(batch.warning);
-          setError(null);
-          failedEdgeRef.current = null;
-        }
-      })
-      .catch((cause) => {
-        if (!controller.signal.aborted) {
-          failedEdgeRef.current = 'later';
-          setError(
-            cause instanceof Error ? cause.message : '加载更晚 K 线失败'
-          );
-        }
-      })
-      .finally(() => {
-        if (laterRequestRef.current === controller) {
-          laterRequestRef.current = null;
-          setIsLoadingLater(false);
-        }
-      });
-  }, [candles, isLoadingLater, loading, symbol, timeframe]);
-
-  const retryLoad = useCallback(() => {
-    const kind = failedEdgeRef.current;
-    if (kind === 'earlier') {
-      loadEarlier();
-      return;
-    }
-    if (kind === 'later') {
-      loadLater();
-      return;
-    }
-    setReloadToken((value) => value + 1);
-  }, [loadEarlier, loadLater]);
-
-
-  const chartLoading = loading || !contextReady;
-  const chartError = contextReady ? error : null;
-  const chartWarning = contextReady ? warning : null;
   const displayedPricePrecision = useMemo(() => {
     function* values() {
       for (const candle of displayedCandles) {
@@ -359,6 +169,53 @@ export const BitlangTradeChart = memo(function BitlangTradeChart({
   }, []);
 
   const hasCandles = displayedCandles.length > 0;
+  const displayCandle =
+    hoveredCandle ??
+    (displayedCandles.length
+      ? displayedCandles[displayedCandles.length - 1]
+      : null);
+
+  const readoutOverlay = useMemo(() => {
+    if (!displayCandle) return null;
+    const toneClass =
+      displayCandle.close >= displayCandle.open ? 'is-up' : 'is-down';
+    return (
+      <div className="bitlang-candle-readout">
+        <span className="bitlang-candle-readout-time">
+          {formatChartTime(displayCandle.timestampMs, timeframe)}
+        </span>
+        <span className="bitlang-candle-readout-item">
+          <em className="bitlang-candle-readout-key">开</em>
+          <strong className={toneClass}>
+            {formatPrice(displayCandle.open, displayedPricePrecision)}
+          </strong>
+        </span>
+        <span className="bitlang-candle-readout-item">
+          <em className="bitlang-candle-readout-key">高</em>
+          <strong className={toneClass}>
+            {formatPrice(displayCandle.high, displayedPricePrecision)}
+          </strong>
+        </span>
+        <span className="bitlang-candle-readout-item">
+          <em className="bitlang-candle-readout-key">低</em>
+          <strong className={toneClass}>
+            {formatPrice(displayCandle.low, displayedPricePrecision)}
+          </strong>
+        </span>
+        <span className="bitlang-candle-readout-item">
+          <em className="bitlang-candle-readout-key">收</em>
+          <strong className={toneClass}>
+            {formatPrice(displayCandle.close, displayedPricePrecision)}
+          </strong>
+        </span>
+        <span className="bitlang-candle-readout-item">
+          <em className="bitlang-candle-readout-key">量</em>
+          <span>{formatNumber(displayCandle.volume)}</span>
+        </span>
+      </div>
+    );
+  }, [displayCandle, displayedPricePrecision, timeframe]);
+
   const toolbarActions = useMemo(
     () => (
       <div className="posrev-chart-controls posrev-chart-overlay-actions">
@@ -374,9 +231,13 @@ export const BitlangTradeChart = memo(function BitlangTradeChart({
             <span>{showOtherTrades ? '隐藏其他交易' : '显示其他交易'}</span>
           </button>
         )}
-        {hasCandles && !chartLoading && (
-          <div className="posrev-venue-badge" title={offsetTitle}>{candleVenueLabel('bybit')}{offsetLabel}</div>
-        )}
+        {chartLoading && hasCandles ? (
+          <div className="posrev-venue-badge posrev-refreshing">更新中</div>
+        ) : hasCandles ? (
+          <div className="posrev-venue-badge" title={offsetTitle}>
+            {candleVenueLabel('bybit')}{offsetLabel}
+          </div>
+        ) : null}
         <button
           type="button"
           className="posrev-copy-chart"
@@ -413,7 +274,9 @@ export const BitlangTradeChart = memo(function BitlangTradeChart({
     <div ref={chartRootRef} className="bitlang-chart">
       <ChartCanvas
         key={drawingWorkspace.key}
+        toolbarStart={toolbarStart}
         toolbarActions={toolbarActions}
+        readoutOverlay={readoutOverlay}
         indicatorScope="bitlang"
         candles={displayedCandles}
         symbol={symbol}
@@ -436,16 +299,6 @@ export const BitlangTradeChart = memo(function BitlangTradeChart({
         sessionBands={sessionBands}
         showWeekendBands={showWeekendBands}
       />
-      {hoveredCandle && (
-        <div className="bitlang-candle-readout">
-          <span>{formatChartTime(hoveredCandle.timestampMs, timeframe)}</span>
-          <span>开 {formatPrice(hoveredCandle.open, displayedPricePrecision)}</span>
-          <span>高 {formatPrice(hoveredCandle.high, displayedPricePrecision)}</span>
-          <span>低 {formatPrice(hoveredCandle.low, displayedPricePrecision)}</span>
-          <span>收 {formatPrice(hoveredCandle.close, displayedPricePrecision)}</span>
-          <span>量 {formatNumber(hoveredCandle.volume)}</span>
-        </div>
-      )}
       {((chartLoading && displayedCandles.length === 0) || chartError) && (
         <div className={`bitlang-chart-status ${chartError ? 'error' : ''}`}>
           {chartLoading && displayedCandles.length === 0 && (
@@ -453,7 +306,7 @@ export const BitlangTradeChart = memo(function BitlangTradeChart({
           )}
           <span>{chartError || `正在加载 ${symbol} K 线...`}</span>
           {chartError && (
-            <button type="button" onClick={retryLoad}>
+            <button type="button" onClick={retryLoad} disabled={retrying}>
               重试
             </button>
           )}
@@ -461,9 +314,6 @@ export const BitlangTradeChart = memo(function BitlangTradeChart({
       )}
       {chartWarning && !chartError && (
         <div className="bitlang-chart-status warning">{chartWarning}</div>
-      )}
-      {chartLoading && displayedCandles.length > 0 && (
-        <div className="bitlang-venue-badge bitlang-refreshing">更新中</div>
       )}
     </div>
   );

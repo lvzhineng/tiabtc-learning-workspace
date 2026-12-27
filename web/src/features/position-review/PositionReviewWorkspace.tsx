@@ -896,6 +896,55 @@ export function PositionReviewWorkspace({
     );
   }, []);
 
+  const chartToolbarStart = useMemo(
+    () => (
+      <div className="bitlang-timeframes" role="group" aria-label="K线周期与时段">
+        <button
+          type="button"
+          className={autoTimeframe ? 'active' : ''}
+          onClick={() => {
+            setAutoTimeframe(true);
+            setFocusRevision((revision) => revision + 1);
+          }}
+          title="按持仓时长自动选择周期"
+        >
+          自动
+        </button>
+        {REVIEW_TIMEFRAMES.map((item) => (
+          <button
+            type="button"
+            key={item}
+            className={item === effectiveTimeframe ? 'active' : ''}
+            onClick={() => {
+              if (!autoTimeframe && item === timeframe) return;
+              applyManualTimeframe(item);
+            }}
+          >
+            {timeframeLabel(item)}
+          </button>
+        ))}
+        <div className="tcw-toolbar-sep" />
+        <TradingSessionControl value={sessionBands} onChange={setSessionBands} />
+        <button
+          type="button"
+          className={showWeekendBands ? 'active' : ''}
+          onClick={() => setShowWeekendBands((value) => !value)}
+          title="美盘周末"
+        >
+          周末
+        </button>
+      </div>
+    ),
+    [
+      applyManualTimeframe,
+      autoTimeframe,
+      effectiveTimeframe,
+      sessionBands,
+      showWeekendBands,
+      timeframe,
+    ]
+  );
+
   if (loading) {
     return (
       <div className="bitlang-state">
@@ -1174,7 +1223,7 @@ export function PositionReviewWorkspace({
         {selected && selectedRow ? (
           <>
             <header className="bitlang-chart-header">
-              <div>
+              <div className="bitlang-chart-header-main">
                 <div className="posrev-chart-title">
                   <h2>{selected.venue === 'exness' ? selected.unifiedSymbol : selected.chartSymbol}</h2>
                   <span className={`posrev-exchange-badge ${selected.venue}`}>
@@ -1199,60 +1248,26 @@ export function PositionReviewWorkspace({
                       ? '—'
                       : `${selectedRow.pnl >= 0 ? '+' : ''}${formatNumber(selectedRow.pnl)}`} {positionCurrencyLabel(selected)}
                   </strong>
-                  <button
-                    type="button"
-                    className={`posrev-detail-toggle ${showDetails ? 'active' : ''}`}
-                    aria-expanded={showDetails}
-                    onClick={() => setShowDetails((value) => !value)}
-                  >
-                    <PanelRightOpen size={14} />
-                    复盘详情
-                  </button>
+                  <span className="bitlang-header-divider" aria-hidden="true" />
+                  <span className="bitlang-header-time">
+                    {formatShanghaiTime(selectedRow.entryTimeMs)}
+                    {selectedRow.exitTimeMs
+                      ? ` 到 ${formatShanghaiTime(selectedRow.exitTimeMs)}`
+                      : ' 持仓中'}
+                    {` · 持仓时长 ${formatHoldingDuration(selectedRow.entryTimeMs, selectedRow.exitTimeMs)}`}
+                  </span>
                 </div>
-                <p>
-                  {formatShanghaiTime(selectedRow.entryTimeMs)}
-                  {selectedRow.exitTimeMs
-                    ? ` 到 ${formatShanghaiTime(selectedRow.exitTimeMs)}`
-                    : ' 持仓中'}
-                  {` · 持仓时长 ${formatHoldingDuration(selectedRow.entryTimeMs, selectedRow.exitTimeMs)}`}
-                </p>
               </div>
-              <div className="posrev-chart-header-actions">
-                <div className="bitlang-timeframes">
-                  <button
-                    type="button"
-                    className={autoTimeframe ? 'active' : ''}
-                    onClick={() => {
-                      setAutoTimeframe(true);
-                      setFocusRevision((revision) => revision + 1);
-                    }}
-                    title="按持仓时长自动选择周期"
-                  >
-                    自动
-                  </button>
-                  {REVIEW_TIMEFRAMES.map((item) => (
-                    <button
-                      type="button"
-                      key={item}
-                      className={item === effectiveTimeframe ? 'active' : ''}
-                      onClick={() => {
-                        if (!autoTimeframe && item === timeframe) return;
-                        applyManualTimeframe(item);
-                      }}
-                    >
-                      {timeframeLabel(item)}
-                    </button>
-                  ))}
-                  <TradingSessionControl value={sessionBands} onChange={setSessionBands} />
-                  <button
-                    type="button"
-                    className={showWeekendBands ? 'active' : ''}
-                    onClick={() => setShowWeekendBands((value) => !value)}
-                    title="美盘周末"
-                  >
-                    周末
-                  </button>
-                </div>
+              <div className="bitlang-chart-header-end">
+                <button
+                  type="button"
+                  className={`posrev-detail-toggle ${showDetails ? 'active' : ''}`}
+                  aria-expanded={showDetails}
+                  onClick={() => setShowDetails((value) => !value)}
+                >
+                  <PanelRightOpen size={13} />
+                  复盘详情
+                </button>
               </div>
             </header>
             <PositionReviewChart
@@ -1269,6 +1284,7 @@ export function PositionReviewWorkspace({
               showWeekendBands={showWeekendBands}
               showOtherPositions={showOtherPositions}
               onToggleOtherPositions={handleToggleOtherPositions}
+              toolbarStart={chartToolbarStart}
             />
             {showDetails && (
               <aside className="posrev-detail-drawer" aria-label="仓位复盘详情">

@@ -41,16 +41,16 @@
 
 .bitlang-sidebar-expand-float {
   position: absolute;
-  top: 12px;
-  left: 12px;
+  top: 5px;
+  left: 10px;
   z-index: 20;
   background: var(--surface-elevated);
   box-shadow: var(--shadow-main);
 }
 
-.bitlang-review-shell.sidebar-collapsed .bitlang-chart-header,
+.bitlang-review-shell.sidebar-collapsed .bitlang-chart-workspace > .bitlang-chart-header,
 .bitlang-review-shell.sidebar-collapsed .posdash-header {
-  padding-left: 52px;
+  padding-left: 46px;
 }
 
 .bitlang-state {
@@ -498,28 +498,66 @@
   grid-template-rows: auto minmax(260px, 1fr) auto;
 }
 
-.bitlang-chart-header {
+.bitlang-chart-header,
+.bitlang-review-shell .bitlang-chart-workspace > .bitlang-chart-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 10px;
-  padding: 8px 16px;
+  flex-wrap: nowrap;
+  gap: 6px 12px;
+  padding: 5px 12px;
   background: var(--bg-dark-800);
   border-bottom: 1px solid var(--border-color);
-  min-height: 0;
+  min-height: 38px;
   height: auto;
 }
 
+.bitlang-chart-header-main {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.bitlang-chart-header-end {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
 .bitlang-chart-header h2 {
-  font-size: 16px;
-  font-weight: 650;
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 1.25;
   letter-spacing: -0.015em;
 }
 
 .bitlang-chart-header p {
   color: var(--text-muted);
-  font-size: 12px;
+  font-size: 11.5px;
+}
+
+.bitlang-header-divider {
+  width: 1px;
+  height: 14px;
+  flex-shrink: 0;
+  background: var(--border-color);
+}
+
+.bitlang-header-time {
+  color: var(--text-muted);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+
+.bitlang-chart-workspace > .bitlang-chart-header .posrev-detail-toggle {
+  height: 26px;
+  padding: 0 9px;
+  font-size: 11.5px;
+  border-radius: 4px;
 }
 
 .bitlang-timeframes {
@@ -565,6 +603,211 @@
   box-shadow: 0 1px 2px rgba(15, 23, 42, 0.1), 0 0 0 1px var(--border-color);
 }
 
+/* TradingView-aligned chart chrome & toolbar inside Bitlang / Position Review */
+.bitlang-chart .tcw-root {
+  --tcw-bg: #131722;
+  --tcw-bg-surface: #131722;
+  --tcw-bg-elevated: #1e222d;
+  --tcw-bg-overlay: rgba(19, 23, 34, 0.72);
+  --tcw-border: #2a2e39;
+  --tcw-border-strong: #363a45;
+  --tcw-divider: #2a2e39;
+  --tcw-text: #d1d4dc;
+  --tcw-text-dim: #9598a1;
+  --tcw-text-muted: #787b86;
+  --tcw-accent: #2962ff;
+  --tcw-accent-fill: #2962ff;
+  --tcw-accent-hover: #3b71ff;
+  --tcw-accent-soft: rgba(41, 98, 255, 0.16);
+  --tcw-accent-glow: rgba(41, 98, 255, 0.24);
+  --tcw-accent-line: rgba(41, 98, 255, 0.6);
+  --tcw-hover-bg: #2a2e39;
+  --tcw-active-bg: rgba(41, 98, 255, 0.18);
+  --tcw-green: #089981;
+  --tcw-green-soft: rgba(8, 153, 129, 0.14);
+  --tcw-red: #f23645;
+  --tcw-red-soft: rgba(242, 54, 69, 0.14);
+  --tcw-toolbar-h: 40px;
+  --tcw-control-h: 28px;
+  --tcw-sidebar-w: 44px;
+  --tcw-control-radius: 4px;
+  --tcw-radius-sm: 4px;
+  --tcw-radius: 6px;
+  background: #131722;
+  color: #d1d4dc;
+}
+
+[data-theme='light'] .bitlang-chart .tcw-root {
+  --tcw-bg: #ffffff;
+  --tcw-bg-surface: #ffffff;
+  --tcw-bg-elevated: #ffffff;
+  --tcw-bg-overlay: rgba(255, 255, 255, 0.78);
+  --tcw-border: #e0e3eb;
+  --tcw-border-strong: #d1d4dc;
+  --tcw-divider: #e0e3eb;
+  --tcw-text: #131722;
+  --tcw-text-dim: #5d606b;
+  --tcw-text-muted: #787b86;
+  --tcw-accent: #2962ff;
+  --tcw-accent-fill: #2962ff;
+  --tcw-accent-hover: #1e53e5;
+  --tcw-accent-soft: rgba(41, 98, 255, 0.1);
+  --tcw-accent-glow: rgba(41, 98, 255, 0.18);
+  --tcw-accent-line: rgba(41, 98, 255, 0.5);
+  --tcw-hover-bg: #f0f3fa;
+  --tcw-active-bg: rgba(41, 98, 255, 0.12);
+  --tcw-green: #089981;
+  --tcw-red: #f23645;
+  background: #ffffff;
+  color: #131722;
+}
+
+.bitlang-chart .tcw-toolbar {
+  padding: 0 8px;
+  gap: 2px;
+  border-bottom: 1px solid var(--tcw-border);
+  background: var(--tcw-bg-surface);
+}
+
+.bitlang-chart .tcw-toolbar-start:empty + .tcw-toolbar-start-sep {
+  display: none;
+}
+
+.bitlang-chart .tcw-toolbar-host {
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.bitlang-chart .tcw-toolbar .tcw-toolbar-sep {
+  margin: 0 4px;
+  height: 18px;
+}
+
+.bitlang-chart .tcw-toolbar .bitlang-timeframes {
+  padding: 0;
+  gap: 1px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  overflow: visible;
+}
+
+.bitlang-chart .tcw-toolbar .bitlang-timeframes > button {
+  height: 28px;
+  padding: 0 7px;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--tcw-text-dim);
+  font-size: 12px;
+  font-weight: 500;
+  box-shadow: none;
+}
+
+.bitlang-chart .tcw-toolbar .bitlang-timeframes > button:hover {
+  background: var(--tcw-hover-bg);
+  color: var(--tcw-text);
+}
+
+.bitlang-chart .tcw-toolbar .bitlang-timeframes > button.active {
+  background: var(--tcw-active-bg);
+  color: var(--tcw-accent);
+  font-weight: 600;
+  box-shadow: none;
+}
+
+.bitlang-chart .tcw-toolbar .trading-session-toggle {
+  height: 28px;
+  min-height: 28px;
+  padding: 0 7px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--tcw-text-dim);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.bitlang-chart .tcw-toolbar .trading-session-toggle:hover {
+  border-color: transparent;
+  background: var(--tcw-hover-bg);
+  color: var(--tcw-text);
+}
+
+.bitlang-chart .tcw-toolbar .trading-session-toggle-active {
+  border-color: transparent;
+  background: var(--tcw-active-bg);
+  color: var(--tcw-accent);
+  font-weight: 600;
+}
+
+.bitlang-chart .tcw-toolbar .posrev-chart-controls {
+  gap: 3px;
+  padding-bottom: 0;
+  max-width: min(46vw, 580px);
+  scrollbar-width: none;
+}
+
+.bitlang-chart .tcw-toolbar .posrev-chart-controls .posrev-copy-chart {
+  height: 28px;
+  padding: 0 7px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  backdrop-filter: none;
+  color: var(--tcw-text-dim);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.bitlang-chart .tcw-toolbar .posrev-chart-controls .posrev-copy-chart:hover:not(:disabled) {
+  border-color: transparent;
+  background: var(--tcw-hover-bg);
+  color: var(--tcw-text);
+}
+
+.bitlang-chart .tcw-toolbar .posrev-chart-controls .posrev-copy-chart.active {
+  border-color: transparent;
+  background: var(--tcw-active-bg);
+  color: var(--tcw-accent);
+  font-weight: 600;
+}
+
+.bitlang-chart .tcw-toolbar .posrev-chart-controls .posrev-venue-badge {
+  height: 24px;
+  padding: 0 7px;
+  border: 1px solid var(--tcw-border);
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--tcw-hover-bg) 55%, transparent);
+  backdrop-filter: none;
+  color: var(--tcw-text-muted);
+  font-size: 11px;
+}
+
+.bitlang-chart .tcw-toolbar .posrev-chart-controls .posrev-venue-badge.fallback {
+  color: var(--accent-orange);
+  border-color: color-mix(in srgb, var(--accent-orange) 40%, var(--tcw-border));
+}
+
+/* Offset native indicator legend cleanly below the floating OHLC readout */
+.bitlang-chart .tcw-ind-legend {
+  margin-top: 30px;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .bitlang-chart .tcw-ind-legend-row:not(.tcw-ind-legend-row--pane) {
+    min-height: 20px;
+    padding: 0 6px;
+    font-size: 11.5px;
+    line-height: 20px;
+  }
+
+  .bitlang-chart .tcw-ind-legend-act,
+  .bitlang-chart .tcw-ind-legend-toggle {
+    min-width: 20px;
+    min-height: 20px;
+  }
+}
+
 .bitlang-chart {
   min-height: 0;
   position: relative;
@@ -573,7 +816,7 @@
 
 .bitlang-chart-status {
   position: absolute;
-  top: 12px;
+  top: 48px;
   left: 50%;
   z-index: 8;
   display: inline-flex;
@@ -591,24 +834,62 @@
 
 .bitlang-candle-readout {
   position: absolute;
-  top: 10px;
-  left: 12px;
-  z-index: 7;
+  top: 6px;
+  left: 8px;
+  z-index: 4;
+  max-width: calc(100% - 92px);
   display: inline-flex;
   align-items: center;
-  gap: 10px;
-  padding: 5px 11px;
-  border: 1px solid color-mix(in srgb, var(--border-active) 72%, transparent);
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--surface-elevated) 78%, transparent);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
-  box-shadow: var(--shadow-card);
-  color: var(--text-secondary);
-  font-family: var(--font-mono);
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--tcw-bg, #131722) 78%, transparent);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+  color: var(--tcw-text-dim, var(--text-secondary));
+  font: 12px/1.45 var(--font-mono);
   font-variant-numeric: tabular-nums;
-  font-size: 11px;
   pointer-events: none;
+}
+
+.bitlang-candle-readout-time {
+  color: var(--tcw-text-muted, var(--text-muted));
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+
+.bitlang-candle-readout-item {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 3px;
+  white-space: nowrap;
+}
+
+.bitlang-candle-readout-key {
+  font-style: normal;
+  color: var(--tcw-text-muted, var(--text-muted));
+}
+
+.bitlang-candle-readout strong {
+  font-weight: 500;
+}
+
+.bitlang-candle-readout .is-up {
+  color: #089981;
+}
+
+.bitlang-candle-readout .is-down {
+  color: #f23645;
+}
+
+@media (max-width: 1240px) {
+  .bitlang-chart .tcw-toolbar .bitlang-timeframes > button,
+  .bitlang-chart .tcw-toolbar .trading-session-toggle,
+  .bitlang-chart .tcw-toolbar .posrev-chart-controls .posrev-copy-chart {
+    padding: 0 5px;
+    font-size: 11.5px;
+  }
 }
 
 .bitlang-chart-status.error {

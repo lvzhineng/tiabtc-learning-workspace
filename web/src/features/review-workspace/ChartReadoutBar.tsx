@@ -1,5 +1,4 @@
 import { memo } from 'react';
-import { BarChart2 } from 'lucide-react';
 import type { ReadoutInfo } from '@/chart/candlestick-readout';
 import { formatChartTime } from '@/chart/chart-time';
 import {
@@ -20,75 +19,35 @@ export const ChartReadoutBar = memo(function ChartReadoutBar({
   readout,
   showVolume = true,
 }: Props) {
+  const toneClass = readout ? (readout.isUp ? 'is-up' : 'is-down') : '';
+
   return (
     <div className="chart-readout-bar">
-      <div
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          gap: '6px',
-          color: 'var(--text-primary)',
-          fontWeight: 600,
-        }}
-      >
-        <BarChart2 size={14} color="var(--accent-blue)" />
+      <div className="chart-readout-symbol">
         <span>{symbol}</span>
-        <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
-          ({TIMEFRAME_DISPLAY_MAP[timeframe]})
-        </span>
+        <span className="chart-readout-tf">{TIMEFRAME_DISPLAY_MAP[timeframe]}</span>
       </div>
 
       {readout ? (
         <>
-          <div>
-            <span style={{ color: 'var(--text-muted)' }}>时间: </span>
-            <span>{formatChartTime(readout.candle!.timestampMs, timeframe)}</span>
+          <div className="chart-readout-time">
+            {formatChartTime(readout.candle!.timestampMs, timeframe)}
           </div>
-          <div>
-            <span style={{ color: 'var(--text-muted)' }}>O: </span>
-            <span>{readout.formattedOpen}</span>
+          <div className="chart-readout-ohlc">
+            <span><em className="chart-readout-key">O</em> <strong className={toneClass}>{readout.formattedOpen}</strong></span>
+            <span><em className="chart-readout-key">H</em> <strong className={toneClass}>{readout.formattedHigh}</strong></span>
+            <span><em className="chart-readout-key">L</em> <strong className={toneClass}>{readout.formattedLow}</strong></span>
+            <span><em className="chart-readout-key">C</em> <strong className={toneClass}>{readout.formattedClose}</strong></span>
+            <span className={`chart-readout-change ${toneClass}`}>{readout.formattedChange}</span>
           </div>
-          <div>
-            <span style={{ color: 'var(--text-muted)' }}>H: </span>
-            <span>{readout.formattedHigh}</span>
-          </div>
-          <div>
-            <span style={{ color: 'var(--text-muted)' }}>L: </span>
-            <span>{readout.formattedLow}</span>
-          </div>
-          <div>
-            <span style={{ color: 'var(--text-muted)' }}>C: </span>
-            <span
-              style={{
-                color: readout.isUp
-                  ? 'var(--accent-green)'
-                  : 'var(--accent-red)',
-              }}
-            >
-              {readout.formattedClose}
-            </span>
-          </div>
-          <div>
-            <span style={{ color: 'var(--text-muted)' }}>幅: </span>
-            <span
-              style={{
-                color: readout.isUp
-                  ? 'var(--accent-green)'
-                  : 'var(--accent-red)',
-              }}
-            >
-              {readout.formattedChange}
-            </span>
-          </div>
-          {showVolume && <div>
-            <span style={{ color: 'var(--text-muted)' }}>Vol: </span>
-            <span>{readout.formattedVolume}</span>
-          </div>}
+          {showVolume && (
+            <div className="chart-readout-vol">
+              <em className="chart-readout-key">Vol:</em> <span>{readout.formattedVolume}</span>
+            </div>
+          )}
         </>
       ) : (
-        <div style={{ color: 'var(--text-muted)' }}>
-          暂无 Candlestick 数据
-        </div>
+        <div className="chart-readout-empty">暂无 K 线数据</div>
       )}
     </div>
   );
