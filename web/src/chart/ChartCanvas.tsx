@@ -14,7 +14,6 @@ import type {
   DrawingToolState,
 } from '@/features/drawings/drawing-types';
 import { TradePlanOverlay, type ChartEntryMarker } from '@/features/drawings/ChartDrawingOverlay';
-import { UsSessionBandsOverlay } from '@/chart/UsSessionBandsOverlay';
 import { CandleCountdownOverlay } from '@/chart/CandleCountdownOverlay';
 import { candlePriceFormat } from './chart-price';
 import { lowerBoundCandle, preserveCandleViewport } from './candle-retention';
@@ -23,7 +22,6 @@ import { createPortal } from 'react-dom';
 import { useNativeDrawings } from './native-drawings';
 import type { DrawingWorkspace } from '@/features/review-workspace/useDrawingWorkspace';
 import type { IndicatorScope } from './ema-preferences';
-import { BarCountOverlay } from './BarCountOverlay';
 import { previousDayLevels } from './PreviousDayRangePrimitive';
 import { QuickDrawingBar } from './QuickDrawingBar';
 import { readLocalUiState, storedBoolean, writeLocalUiState } from '@/ui/persistence/local-ui-state';
@@ -757,7 +755,29 @@ export const ChartCanvas = memo(function ChartCanvas({
       markers, points: tradePricePoints ?? [], trajectory: trajectoryPoints,
       levels: previousDayLevels(previousDayCandles ?? []),
     });
-  }, [systemMarkers, tradePricePoints, trajectoryPoints, previousDayCandles]);
+  }, [chartReady, systemMarkers, tradePricePoints, trajectoryPoints, previousDayCandles]);
+
+  useEffect(() => {
+    chartRef.current?.setSessionBands(
+      sessionBands.length > 0 || showWeekendBands
+        ? { interval, themeMode, sessionBands, showWeekendBands }
+        : null
+    );
+  }, [chartReady, interval, themeMode, sessionBands, showWeekendBands]);
+
+  useEffect(() => {
+    chartRef.current?.setBarCount(
+      barCountSession
+        ? {
+            interval,
+            sessionStartMs: barCountSession.fromMs,
+            sessionEndMs: barCountSession.toMs,
+            every: 2,
+            themeMode,
+          }
+        : null
+    );
+  }, [chartReady, barCountSession, interval, themeMode]);
 
   return (
     <div
@@ -802,34 +822,19 @@ export const ChartCanvas = memo(function ChartCanvas({
             host={chartRef.current.plot}
             visible={quickBarShown && (drawingWorkspace?.ready ?? true)}
           />
-          {(sessionBands.length > 0 || showWeekendBands) && (
-            <UsSessionBandsOverlay
-              chart={chartRef.current}
-              candles={candles}
-              interval={interval}
-              themeMode={themeMode}
-              sessionBands={sessionBands}
-              showWeekendBands={showWeekendBands}
-            />
-          )}
-        {candleCountdownMs !== null &&
-          candleCountdownMs > 0 &&
-          candles.length > 0 && (
-            <CandleCountdownOverlay
-              chart={chartRef.current}
-              candle={candles[candles.length - 1]}
-              remainingMs={candleCountdownMs}
-              themeMode={themeMode}
-            />
-          )}
-        {barCountSession && (
-          <BarCountOverlay chart={chartRef.current} candles={candles}
-            interval={interval} sessionStartMs={barCountSession.fromMs} sessionEndMs={barCountSession.toMs}
-            every={2} themeMode={themeMode} isLogScale={isLogScale} />
-        )}
-        {(referenceDrawings?.length || entryMarker) ? (
-          <TradePlanOverlay chart={chartRef.current} levels={referenceDrawings} entry={entryMarker} />
-        ) : null}
+          {candleCountdownMs !== null &&
+            candleCountdownMs > 0 &&
+            candles.length > 0 && (
+              <CandleCountdownOverlay
+                chart={chartRef.current}
+                candle={candles[candles.length - 1]}
+                remainingMs={candleCountdownMs}
+                themeMode={themeMode}
+              />
+            )}
+          {(referenceDrawings?.length || entryMarker) ? (
+            <TradePlanOverlay chart={chartRef.current} levels={referenceDrawings} entry={entryMarker} />
+          ) : null}
         </>, chartRef.current.plot)}
       </div>
     </div>

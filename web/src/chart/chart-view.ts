@@ -7,6 +7,8 @@ import type { Candlestick } from '@/domain/candle';
 import type { ReviewTimeframe } from '@/domain/timeframe';
 import { formatChartTickTime, formatChartTime } from './chart-time';
 import { drawTradePrices, type ChartAnnotations } from './TradePricePrimitive';
+import { SessionBandsRenderer, type SessionBandsConfig } from './session-bands-renderer';
+import { drawBarCounts, type BarCountConfig } from './bar-count-renderer';
 import { ChartWidget } from '@tradecanvas/chart/widget';
 import { zh } from '@tradecanvas/chart/widget/locales';
 import { reviewBounds, restoreIndicators } from './review-indicators';
@@ -111,6 +113,9 @@ export class ChartView {
   private lastGeometry = '';
   private interval: ReviewTimeframe;
   private annotations?: ChartAnnotations;
+  private readonly sessionBandsRenderer = new SessionBandsRenderer();
+  private sessionBandsConfig: SessionBandsConfig | null = null;
+  private barCountConfig: BarCountConfig | null = null;
   private boundsId: string | null = null;
   onNavigate?: (range: LogicalRange, programmed: boolean) => void;
 
@@ -143,7 +148,7 @@ export class ChartView {
         },
       },
       plugins: [{ kind: 'overlay', plugin: {
-        descriptor: { id: 'review-overlays', name: '复盘标记', layer: 'overlay' },
+        descriptor: { id: 'review-overlays', name: '复盘标记', layer: 'main' },
         render: (ctx, context) => this.render(ctx, context),
       } }],
     });
@@ -204,6 +209,16 @@ export class ChartView {
     this.engine.requestRender();
   }
 
+  setSessionBands(config: SessionBandsConfig | null) {
+    this.sessionBandsConfig = config;
+    this.engine.requestRender();
+  }
+
+  setBarCount(config: BarCountConfig | null) {
+    this.barCountConfig = config;
+    this.engine.requestRender();
+  }
+
   private render(ctx: CanvasRenderingContext2D, context: OverlayRenderContext) {
     const { viewport, data } = context;
     const { chartRect: rect, offset, barWidth, barSpacing, priceRange } = viewport;
@@ -222,7 +237,17 @@ export class ChartView {
       this.listeners.forEach((listener) => listener(next));
       if (next && (moved || programmed)) this.onNavigate?.(next, programmed);
     }
-    if (this.frame && this.annotations) drawTradePrices(ctx, context, this.frame, this.annotations);
+    if (this.frame) {
+      if (this.sessionBandsConfig) {
+        this.sessionBandsRenderer.draw(ctx, context, this.frame, this.sessionBandsConfig);
+      }
+      if (this.annotations) {
+        drawTradePrices(ctx, context, this.frame, this.annotations);
+      }
+      if (this.barCountConfig) {
+        drawBarCounts(ctx, context, this.frame, this.barCountConfig);
+      }
+    }
   }
 
   chartElement() { return this.plot; }

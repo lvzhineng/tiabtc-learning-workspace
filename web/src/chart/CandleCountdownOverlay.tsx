@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useLayoutEffect, useRef } from 'react';
 import type { Candlestick } from '@/domain/candle';
 import type { ChartView } from '@/chart/chart-view';
 
@@ -42,14 +42,14 @@ export function CandleCountdownOverlay({
   const candleRef = useRef(candle);
   candleRef.current = candle;
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const label = labelRef.current;
     const host = label?.parentElement;
     if (!label || !host) return;
 
-    let frame: number | null = null;
+    // Update synchronously inside ChartView's main-layer render callback so
+    // the badge stays locked to the candle price with zero 1-frame drag lag.
     const updatePosition = () => {
-      frame = null;
       const currentLabel = labelRef.current;
       if (!currentLabel) return;
 
@@ -71,42 +71,26 @@ export function CandleCountdownOverlay({
       const labelWidth = currentLabel.offsetWidth;
       const labelHeight = currentLabel.offsetHeight;
       const priceScaleLeft = chart.width();
-      const left = Math.min(
-        priceScaleLeft + 4,
-        hostWidth - labelWidth - 2
+      const left = Math.max(
+        0,
+        Math.min(priceScaleLeft + 4, hostWidth - labelWidth - 2)
       );
       const top = Math.min(
         paneHeight - labelHeight - 2,
         Math.max(2, priceY + 12)
       );
-      currentLabel.style.left = `${Math.max(0, left)}px`;
-      currentLabel.style.top = `${Math.max(0, top)}px`;
+      currentLabel.style.transform = `translate3d(${Math.round(left)}px, ${Math.round(top)}px, 0)`;
       currentLabel.style.visibility = 'visible';
     };
-    const schedulePositionUpdate = () => {
-      if (frame !== null) return;
-      frame = window.requestAnimationFrame(updatePosition);
-    };
-    const resizeObserver = new ResizeObserver(schedulePositionUpdate);
 
+    const resizeObserver = new ResizeObserver(updatePosition);
     resizeObserver.observe(host);
-    chart.subscribeVisibleLogicalRangeChange(schedulePositionUpdate);
-    // Price-axis dragging changes the vertical coordinate without emitting a
-    // time-scale event, so pointer movement also refreshes the anchor.
-    host.addEventListener('pointermove', schedulePositionUpdate, {
-      passive: true,
-    });
-    host.addEventListener('wheel', schedulePositionUpdate, { passive: true });
-    schedulePositionUpdate();
+    chart.subscribeVisibleLogicalRangeChange(updatePosition);
+    updatePosition();
 
     return () => {
       resizeObserver.disconnect();
-      chart.unsubscribeVisibleLogicalRangeChange(
-        schedulePositionUpdate
-      );
-      host.removeEventListener('pointermove', schedulePositionUpdate);
-      host.removeEventListener('wheel', schedulePositionUpdate);
-      if (frame !== null) window.cancelAnimationFrame(frame);
+      chart.unsubscribeVisibleLogicalRangeChange(updatePosition);
     };
   }, [chart, candle.close, remainingMs]);
 
@@ -139,6 +123,7 @@ export function CandleCountdownOverlay({
         lineHeight: '18px',
         whiteSpace: 'nowrap',
         pointerEvents: 'none',
+        willChange: 'transform',
       }}
     >
       {formatRemainingTime(remainingMs)}
