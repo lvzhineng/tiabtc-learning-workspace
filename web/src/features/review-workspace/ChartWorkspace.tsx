@@ -49,7 +49,7 @@ interface ChartWorkspaceProps {
   onClearTradeSetup?: () => void;
   archiveControls?: ReactNode;
   onArchiveSnapshotChange?: (snapshot: ReviewArchiveSnapshot) => void;
-  onBeginArchive?: (state: ReviewSessionState) => Promise<void>;
+  onBeginArchive?: (state: ReviewSessionState, copyCurrentDrawings?: boolean) => Promise<void>;
   archiveBusy?: boolean;
 }
 

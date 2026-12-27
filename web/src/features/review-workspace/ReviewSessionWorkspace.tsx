@@ -182,7 +182,7 @@ export function ReviewSessionWorkspace({
     runTransition(async () => {
       const snapshot = snapshotRef.current;
       const next = await createReviewSession(market,
-        copyCurrentDrawings && snapshot ? snapshot.state : state,
+        state,
         copyCurrentDrawings && snapshot ? snapshot.drawings : []
       );
       activate(next);

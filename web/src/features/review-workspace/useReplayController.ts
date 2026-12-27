@@ -41,7 +41,7 @@ export interface UseReplayControllerParams {
   initialVideoContext?: VideoReviewContext | null;
   tradeSetup?: TradeSetupLink | null;
   onClearTradeSetup?: () => void;
-  onBeginArchive?: (state: ReviewSessionState) => Promise<void>;
+  onBeginArchive?: (state: ReviewSessionState, copyCurrentDrawings?: boolean) => Promise<void>;
   archiveBusy: boolean;
   waitingForSetupCatalog: boolean;
   restoredFreeReplay: StoredFreeReplay | null;
@@ -414,17 +414,20 @@ export function useReplayController({
         ? anchorTimeMs
         : candidate;
 
-    if (onBeginArchive) {
-      void onBeginArchive({
-        ...archiveState,
-        timestampMs: nextCursorTimeMs,
-        videoContext: null,
-        replay: {
-          startTimeMs: anchorTimeMs,
-          cursorTimeMs: nextCursorTimeMs,
-          speed: 1,
+    if (onBeginArchive && !initialSession) {
+      void onBeginArchive(
+        {
+          ...archiveState,
+          timestampMs: nextCursorTimeMs,
+          videoContext: null,
+          replay: {
+            startTimeMs: anchorTimeMs,
+            cursorTimeMs: nextCursorTimeMs,
+            speed: 1,
+          },
         },
-      });
+        true
+      );
       return;
     }
 
@@ -446,6 +449,7 @@ export function useReplayController({
     activeTimeframe,
     candles,
     chartFocusTimeMs,
+    initialSession,
     lastPositionTimeMsRef,
     loading,
     archiveState,
@@ -505,34 +509,55 @@ export function useReplayController({
         );
         return;
       }
-      if (onBeginArchive) {
-        void onBeginArchive({
-          ...archiveState,
-          timestampMs: cutInTimeMs,
-          videoContext: null,
-          replay: {
-            startTimeMs: cutInTimeMs,
-            cursorTimeMs: cutInTimeMs,
-            speed: 1,
+      if (onBeginArchive && !initialSession && replayState.status === 'idle') {
+        void onBeginArchive(
+          {
+            ...archiveState,
+            timestampMs: cutInTimeMs,
+            videoContext: null,
+            replay: {
+              startTimeMs: cutInTimeMs,
+              cursorTimeMs: cutInTimeMs,
+              speed: 1,
+            },
           },
-        });
+          true
+        );
         return;
       }
       setChartFocusTimeMs(cutInTimeMs - intervalMs);
-      setReplayState({
-        status: 'ready',
-        context: {
-          mode: 'free',
-          symbol: activeSymbol,
-          anchorTimeMs: cutInTimeMs,
-        },
-        startTimeMs: cutInTimeMs,
-        progressTimeMs: cutInTimeMs,
-        cursorTimeMs: cutInTimeMs,
-        speed: 1,
-      });
+      setReplayState((current) =>
+        current.status === 'idle'
+          ? {
+              status: 'ready',
+              context: {
+                mode: 'free',
+                symbol: activeSymbol,
+                anchorTimeMs: cutInTimeMs,
+              },
+              startTimeMs: cutInTimeMs,
+              progressTimeMs: cutInTimeMs,
+              cursorTimeMs: cutInTimeMs,
+              speed: 1,
+            }
+          : {
+              ...current,
+              status: 'paused',
+              startTimeMs: Math.min(current.startTimeMs, cutInTimeMs),
+              progressTimeMs: Math.max(current.progressTimeMs, cutInTimeMs),
+              cursorTimeMs: cutInTimeMs,
+            }
+      );
     },
-    [activeSymbol, activeTimeframe, archiveState, onBeginArchive, daySession]
+    [
+      activeSymbol,
+      activeTimeframe,
+      archiveState,
+      initialSession,
+      onBeginArchive,
+      daySession,
+      replayState.status,
+    ]
   );
 
   const handleNextBar = useCallback(() => {
