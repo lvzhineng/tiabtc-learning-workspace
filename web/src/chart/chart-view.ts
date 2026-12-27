@@ -11,6 +11,7 @@ import { ChartWidget } from '@tradecanvas/chart/widget';
 import { zh } from '@tradecanvas/chart/widget/locales';
 import { reviewBounds, restoreIndicators } from './review-indicators';
 import { DaySpanDateAndPriceRangeTool, DaySpanDateRangeTool } from './range-duration-tools';
+import { CustomFibRetracementTool } from './fib-retracement-tool';
 import type { IndicatorScope } from './ema-preferences';
 
 export type LogicalRange = { from: number; to: number };
@@ -149,6 +150,7 @@ export class ChartView {
     this.engine = this.widget.getChart();
     this.engine.registerDrawingTool(new DaySpanDateAndPriceRangeTool());
     this.engine.registerDrawingTool(new DaySpanDateRangeTool());
+    this.engine.registerDrawingTool(new CustomFibRetracementTool());
     disablePanMomentum(this.engine);
     matchVolumeColors(this.engine);
     this.plot = this.widget.getSlot('chart')!.parentElement!;
