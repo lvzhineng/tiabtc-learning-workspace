@@ -10,6 +10,7 @@ import { drawTradePrices, type ChartAnnotations } from './TradePricePrimitive';
 import { ChartWidget } from '@tradecanvas/chart/widget';
 import { zh } from '@tradecanvas/chart/widget/locales';
 import { reviewBounds, restoreIndicators } from './review-indicators';
+import { DaySpanDateAndPriceRangeTool, DaySpanDateRangeTool } from './range-duration-tools';
 import type { IndicatorScope } from './ema-preferences';
 
 export type LogicalRange = { from: number; to: number };
@@ -146,6 +147,8 @@ export class ChartView {
       } }],
     });
     this.engine = this.widget.getChart();
+    this.engine.registerDrawingTool(new DaySpanDateAndPriceRangeTool());
+    this.engine.registerDrawingTool(new DaySpanDateRangeTool());
     disablePanMomentum(this.engine);
     matchVolumeColors(this.engine);
     this.plot = this.widget.getSlot('chart')!.parentElement!;
