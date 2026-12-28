@@ -44,6 +44,7 @@ export interface UseReplayControllerParams {
   onBeginArchive?: (state: ReviewSessionState, copyCurrentDrawings?: boolean) => Promise<void>;
   archiveBusy: boolean;
   waitingForSetupCatalog: boolean;
+  effectiveCfdSource: 'gate' | 'exness';
   restoredFreeReplay: StoredFreeReplay | null;
   restoredFocusTimeMs: number | null;
   archiveViewport: { timestampMs: number; visibleSpan: number };
@@ -74,6 +75,7 @@ export function useReplayController({
   onBeginArchive,
   archiveBusy,
   waitingForSetupCatalog,
+  effectiveCfdSource,
   restoredFreeReplay,
   restoredFocusTimeMs,
   archiveViewport,
@@ -86,6 +88,9 @@ export function useReplayController({
   scheduleStoredReviewLocation,
 }: UseReplayControllerParams) {
   const isCfd = market === 'cfd';
+  const fullTrade = useMemo(() => tradeSetup?.mode === 'full' ? {
+    entryTimeMs: tradeSetup.entryTimeMs, endTimeMs: tradeSetup.exits?.at(-1)?.timeMs ?? tradeSetup.entryTimeMs,
+  } : undefined, [tradeSetup]);
 
   const [chartFocusTimeMs, setChartFocusTimeMs] = useState<number | null>(
     restoredFocusTimeMs
@@ -201,7 +206,9 @@ export function useReplayController({
     replayState,
     timeframeSwitchAnchorTimeMs,
     market,
-    !waitingForSetupCatalog
+    !waitingForSetupCatalog,
+    effectiveCfdSource,
+    fullTrade
   );
 
   useEffect(() => {
@@ -740,7 +747,8 @@ export function useReplayController({
     market,
     daySession || setupEntryPending ? null : replayCursorTimeMs,
     candles,
-    loading
+    loading,
+    effectiveCfdSource
   );
   const revealedCandles = useMemo(() => {
     if (setupEntryPending) return [];
@@ -774,8 +782,7 @@ export function useReplayController({
     if (
       !tradeSetup ||
       loading ||
-      replayCursorTimeMs === null ||
-      replayCursorTimeMs < tradeSetup.entryTimeMs
+      (replayCursorTimeMs !== null && replayCursorTimeMs < tradeSetup.entryTimeMs)
     ) {
       return undefined;
     }
@@ -800,14 +807,32 @@ export function useReplayController({
       price,
       label: price === undefined ? `${label}时间` : `${label} · ${price}`,
       color: TRADE_SETUP_LEVELS[0].color,
+      stop: tradeSetup.prices.sl,
+      target: tradeSetup.targets?.at(-1) ?? tradeSetup.prices.tp ?? tradeSetup.prices.swing,
     };
   }, [tradeSetup, loading, replayCursorTimeMs, revealedCandles]);
+
+  const visibleExits = useMemo(() => {
+    if (!tradeSetup?.exits || loading || setupEntryPending) return [];
+    return tradeSetup.exits.filter(({ timeMs }) => replayCursorTimeMs === null || timeMs < replayCursorTimeMs)
+      .map((exit, index) => {
+        const bar = findTradeSetupEntryAnchor(revealedCandles, tradeSetup, exit.timeMs);
+        return { ...exit, timestampMs: bar?.containsEntry ? bar.bar.timestampMs : null, number: index + 1 };
+      });
+  }, [tradeSetup, loading, setupEntryPending, revealedCandles, replayCursorTimeMs]);
+  const exitMarkers = useMemo(() => visibleExits.flatMap(({ timestampMs, price, number }) =>
+    timestampMs == null ? [] : [{ timestampMs, price, label: `平仓 ${number} · ${price}` }]), [visibleExits]);
+  const lastExit = visibleExits.at(-1);
+  const setupRange = useMemo(() => fullTrade && setupEntryMarker && lastExit?.timestampMs != null
+    ? { from: fullTrade.entryTimeMs, to: lastExit.timeMs } : null, [fullTrade, setupEntryMarker, lastExit]);
+  const exitWarning = visibleExits.length > exitMarkers.length
+    ? '部分平仓时间没有对应的 K 线或超出当前行情窗口，可切换到更大的周期查看。' : null;
 
   const setupEntryWarning =
     tradeSetup &&
     setupEntryStatus === 'missing' &&
     (!setupEntryMarker || setupEntryMarker.inGap)
-      ? `入场时间暂无对应的 ${isCfd ? 'Gate CFD' : 'Bybit'} K 线，交易计划中的价位仍可查看。`
+      ? `入场时间暂无对应的 ${isCfd ? (effectiveCfdSource === 'exness' ? 'Exness 原生' : 'Gate CFD') : 'Bybit'} K 线，交易计划中的价位仍可查看。`
       : null;
 
   const handleLocateSetupEntry = useCallback(() => {
@@ -854,6 +879,11 @@ export function useReplayController({
     setupEntryPending,
     setupEntryMarker,
     setupEntryWarning,
+    fullTrade,
+    visibleExits,
+    exitMarkers,
+    setupRange,
+    exitWarning,
     handleLocateSetupEntry,
     chartFocusTimeMs,
     setChartFocusTimeMs,

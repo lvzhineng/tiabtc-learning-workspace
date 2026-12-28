@@ -21,7 +21,8 @@ export function useReplayPartialCandle(
   market: 'perpetual' | 'cfd',
   cursorMs: number | null,
   candles: Candlestick[],
-  loading: boolean
+  loading: boolean,
+  cfdSource: cfdApi.CfdDataSource = 'gate'
 ) {
   const [result, setResult] = useState<PartialResult | null>(null);
   // Each entry contains at most a handful of coarse bars, not a week of 1m bars.
@@ -45,17 +46,20 @@ export function useReplayPartialCandle(
     bucketMs !== null && bucketMs < cursorMs
     ? bucketMs : null;
   const key = startMs !== null && cursorMs !== null
-    ? `${market}:${symbol}:${timeframe}:${startMs}:${cursorMs}` : '';
+    ? `${market}:${market === 'cfd' ? cfdSource : 'bybit'}:${symbol}:${timeframe}:${startMs}:${cursorMs}` : '';
 
   useEffect(() => {
     if (startMs === null || cursorMs === null) return;
     const controller = new AbortController();
-    const fetchLater = market === 'cfd' ? cfdApi.fetchLaterCandles : marketApi.fetchLaterCandles;
+    const fetchLater = market === 'cfd'
+      ? (sym: string, tf: ReviewTimeframe, after: number, limit: number, cutoff: number, signal: AbortSignal) =>
+          cfdApi.fetchLaterCandles(sym, tf, after, limit, cutoff, signal, cfdSource)
+      : marketApi.fetchLaterCandles;
     const segments = replayCandleSegments(startMs, cursorMs, timeframe);
     void (async () => {
       const rows: Candlestick[] = [];
       for (const segment of segments) {
-        const cacheKey = `${market}:${symbol}:${segment.interval}:${segment.fromMs}:${segment.toMs}`;
+        const cacheKey = `${market}:${market === 'cfd' ? cfdSource : 'bybit'}:${symbol}:${segment.interval}:${segment.fromMs}:${segment.toMs}`;
         let bars = cacheRef.current.get(cacheKey);
         if (!bars) {
           // Bybit's cutoff is an inclusive opening timestamp; CFD's cutoff
@@ -102,7 +106,7 @@ export function useReplayPartialCandle(
       });
     });
     return () => controller.abort();
-  }, [cursorMs, key, market, startMs, symbol, timeframe]);
+  }, [cursorMs, key, market, startMs, symbol, timeframe, cfdSource]);
 
   return {
     candle: key && result?.key === key ? result.candle : null,

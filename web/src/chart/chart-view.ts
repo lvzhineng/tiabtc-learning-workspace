@@ -255,6 +255,8 @@ export class ChartView {
   width() { return this.paneSize().width; }
   getVisibleRange() { return this.engine.getVisibleTimeRange(); }
   getVisibleLogicalRange() { return this.pendingRange ?? this.range; }
+  // Runs inside TradeCanvas's frame, also for vertical price-axis changes.
+  // Update overlay geometry directly here; another animation frame trails the candles.
   subscribeVisibleLogicalRangeChange(listener: ViewListener) { this.listeners.add(listener); }
   unsubscribeVisibleLogicalRangeChange(listener: ViewListener) { this.listeners.delete(listener); }
 

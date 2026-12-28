@@ -4,6 +4,8 @@ import type { CandleBatch } from './market-api';
 import type { ReviewTimeframe } from '@/domain/timeframe';
 import { isCompleteMinuteSession } from '@/domain/candle';
 
+export type CfdDataSource = 'gate' | 'exness';
+
 export type CfdSymbol = {
   symbol: string;
   name: string;
@@ -13,6 +15,7 @@ export type CfdSymbol = {
   pricePrecision?: number;
   status?: string;
   isBase?: boolean;
+  exnessSupported?: boolean;
 };
 
 // Only a startup fallback; the picker uses the public Gate directory.
@@ -28,12 +31,22 @@ export function isCfdSymbol(value: unknown): value is string {
   return typeof value === 'string' && /^[A-Z0-9][A-Z0-9._-]{0,39}$/.test(value);
 }
 
-export type CfdCatalog = { symbols: CfdSymbol[]; warning: string | null; stale: boolean };
+export type CfdCatalog = {
+  symbols: CfdSymbol[];
+  warning: string | null;
+  stale: boolean;
+  exnessConfigured: boolean;
+};
 let catalogRequest: Promise<CfdCatalog> | null = null;
 
 export function fetchCfdCatalog(refresh = false): Promise<CfdCatalog> {
   if (!catalogRequest) {
-    catalogRequest = requestJson<{ symbols: unknown[]; warning?: string; stale?: boolean }>(
+    catalogRequest = requestJson<{
+      symbols: unknown[];
+      warning?: string;
+      stale?: boolean;
+      exnessConfigured?: boolean;
+    }>(
       `/api/cfd/symbols${refresh ? '?refresh=1' : ''}`
     ).then((data) => {
       if (!Array.isArray(data.symbols)) throw new Error('全球市场品种目录格式无效');
@@ -53,10 +66,16 @@ export function fetchCfdCatalog(refresh = false): Promise<CfdCatalog> {
             && item.pricePrecision >= 0 && item.pricePrecision <= 8 ? item.pricePrecision : preset?.pricePrecision,
           status: typeof item.status === 'string' ? item.status : undefined,
           isBase: item.isBase !== false,
+          exnessSupported: item.exnessSupported === true,
         });
       }
       if (!unique.size) throw new Error('全球市场品种目录为空');
-      return { symbols: [...unique.values()], warning: data.warning || null, stale: data.stale === true };
+      return {
+        symbols: [...unique.values()],
+        warning: data.warning || null,
+        stale: data.stale === true,
+        exnessConfigured: data.exnessConfigured === true,
+      };
     }).finally(() => { catalogRequest = null; });
   }
   return catalogRequest;
@@ -65,7 +84,7 @@ export function fetchCfdCatalog(refresh = false): Promise<CfdCatalog> {
 type Response = {
   candles: Omit<RawCandle, 'volume'>[];
   volumeAvailable: false;
-  source: 'gate-cfd';
+  source: 'gate-cfd' | 'exness';
   warning?: string | null;
 };
 const cache = new Map<string, { batch: CandleBatch; at: number; ttlMs?: number }>();
@@ -86,9 +105,17 @@ function waitForRequest(request: Promise<CandleBatch>, signal?: AbortSignal): Pr
   });
 }
 
-function fetchCandles(symbol: string, interval: ReviewTimeframe, params: Record<string, string>, signal?: AbortSignal): Promise<CandleBatch> {
+function fetchCandles(
+  symbol: string,
+  interval: ReviewTimeframe,
+  params: Record<string, string>,
+  signal?: AbortSignal,
+  source: CfdDataSource = 'gate'
+): Promise<CandleBatch> {
   if (signal?.aborted) return Promise.reject(new DOMException('请求已取消', 'AbortError'));
-  const path = `/api/cfd/candles?${new URLSearchParams({ symbol, interval, ...params })}`;
+  const queryParams = new URLSearchParams({ symbol, interval, ...params });
+  if (source === 'exness') queryParams.set('source', 'exness');
+  const path = `/api/cfd/candles?${queryParams}`;
   const cached = cache.get(path);
   const cacheTtl = cached?.ttlMs ?? 30_000;
   if (cached && Date.now() - cached.at < cacheTtl) return waitForRequest(Promise.resolve(cached.batch), signal);
@@ -120,39 +147,52 @@ function fetchCandles(symbol: string, interval: ReviewTimeframe, params: Record<
   return waitForRequest(request, signal);
 }
 
-export async function verifyCfdGap(symbol: string, interval: ReviewTimeframe, left: number, right: number, signal: AbortSignal) {
+export async function verifyCfdGap(
+  symbol: string,
+  interval: ReviewTimeframe,
+  left: number,
+  right: number,
+  signal: AbortSignal,
+  source: CfdDataSource = 'gate'
+) {
   const params = new URLSearchParams({ symbol, interval, left: String(left), right: String(right) });
+  if (source === 'exness') params.set('source', 'exness');
   const data = await requestJson<Pick<Response, 'candles'> & { confirmedBreak: boolean }>(
     `/api/cfd/verify-gap?${params}`, { signal }
   );
   const bars = parseCandleRows(data.candles.map((row) => ({ ...row, volume: 0 })), symbol, interval);
   if (bars.length !== data.candles.length || bars.some(bar => bar.timestampMs <= left || bar.timestampMs >= right)
-      || data.confirmedBreak !== (bars.length === 0)) throw new Error('Gate 缺口核验结果无效');
+      || data.confirmedBreak !== (bars.length === 0)) {
+    throw new Error(`${source === 'exness' ? 'Exness' : 'Gate'} 缺口核验结果无效`);
+  }
   if (bars.length) {
     for (const [path, entry] of cache) {
       const first = entry.batch.candles[0];
-      if (first?.symbol === symbol && first.interval === interval) cache.delete(path);
+      const pathIsExness = path.includes('source=exness');
+      if (first?.symbol === symbol && first.interval === interval && pathIsExness === (source === 'exness')) {
+        cache.delete(path);
+      }
     }
   }
   return bars;
 }
 
-export function fetchChartCandles(symbol: string, interval: ReviewTimeframe, anchor: number, signal?: AbortSignal): Promise<CandleBatch> {
-  return fetchCandles(symbol, interval, { anchor: String(anchor) }, signal);
+export function fetchChartCandles(symbol: string, interval: ReviewTimeframe, anchor: number, signal?: AbortSignal, source: CfdDataSource = 'gate'): Promise<CandleBatch> {
+  return fetchCandles(symbol, interval, { anchor: String(anchor) }, signal, source);
 }
-export function fetchEarlierCandles(symbol: string, interval: ReviewTimeframe, before: number, limit = 1000, signal?: AbortSignal): Promise<CandleBatch> {
-  return fetchCandles(symbol, interval, { before: String(before), limit: String(limit) }, signal);
+export function fetchEarlierCandles(symbol: string, interval: ReviewTimeframe, before: number, limit = 1000, signal?: AbortSignal, source: CfdDataSource = 'gate'): Promise<CandleBatch> {
+  return fetchCandles(symbol, interval, { before: String(before), limit: String(limit) }, signal, source);
 }
-export function fetchLaterCandles(symbol: string, interval: ReviewTimeframe, after: number, limit = 1000, cutoff?: number, signal?: AbortSignal): Promise<CandleBatch> {
-  return fetchCandles(symbol, interval, { after: String(after), limit: String(limit), ...(cutoff ? { cutoff: String(cutoff) } : {}) }, signal);
+export function fetchLaterCandles(symbol: string, interval: ReviewTimeframe, after: number, limit = 1000, cutoff?: number, signal?: AbortSignal, source: CfdDataSource = 'gate'): Promise<CandleBatch> {
+  return fetchCandles(symbol, interval, { after: String(after), limit: String(limit), ...(cutoff ? { cutoff: String(cutoff) } : {}) }, signal, source);
 }
-export function fetchReplayCandles(symbol: string, interval: ReviewTimeframe, replayCursor: number, limit = 500, signal?: AbortSignal): Promise<CandleBatch> {
-  return fetchCandles(symbol, interval, { replayCursor: String(replayCursor), limit: String(limit) }, signal);
+export function fetchReplayCandles(symbol: string, interval: ReviewTimeframe, replayCursor: number, limit = 500, signal?: AbortSignal, source: CfdDataSource = 'gate'): Promise<CandleBatch> {
+  return fetchCandles(symbol, interval, { replayCursor: String(replayCursor), limit: String(limit) }, signal, source);
 }
 
 /** Fetch exactly one closed US regular session; never extend into the next day. */
-export async function fetchUsSessionCandles(symbol: string, fromMs: number, toMs: number, signal?: AbortSignal): Promise<CandleBatch> {
-  const batch = await fetchLaterCandles(symbol, '1', fromMs - 1, 500, toMs, signal);
+export async function fetchUsSessionCandles(symbol: string, fromMs: number, toMs: number, signal?: AbortSignal, source: CfdDataSource = 'gate'): Promise<CandleBatch> {
+  const batch = await fetchLaterCandles(symbol, '1', fromMs - 1, 500, toMs, signal, source);
   return { ...batch, candles: batch.candles.filter((bar) =>
     bar.timestampMs >= fromMs && bar.timestampMs + 60_000 <= toMs) };
 }

@@ -1,4 +1,5 @@
 import { TradingSessionControl } from '@/chart/TradingSessionControl';
+import { CopyRecordLink, useRecordLink } from '@/features/review-workspace/RecordLink';
 import {
   memo,
   useCallback,
@@ -656,6 +657,13 @@ export function PositionReviewWorkspace({
     setFocusRevision((revision) => revision + 1);
   }, []);
 
+  const recordLinkState = useRecordLink('positions', !loading && !error,
+    viewMode === 'chart' && selected ? positionKey(selected) : undefined,
+    (id, venue) => {
+      const row = positions.find((item) => item.venue === venue && item.positionId === id);
+      return row && positionKey(row);
+    }, openPositionOnChart);
+
   const handleSelectPosition = useCallback((key: string) => {
     setSelectedId(key);
     setFocusRevision((revision) => revision + 1);
@@ -945,6 +953,7 @@ export function PositionReviewWorkspace({
     ]
   );
 
+  if (recordLinkState) return recordLinkState;
   if (loading) {
     return (
       <div className="bitlang-state">
@@ -1259,6 +1268,7 @@ export function PositionReviewWorkspace({
                 </div>
               </div>
               <div className="bitlang-chart-header-end">
+                <CopyRecordLink target={{ venue: selected.venue, positionId: selected.positionId }} />
                 <button
                   type="button"
                   className={`posrev-detail-toggle ${showDetails ? 'active' : ''}`}

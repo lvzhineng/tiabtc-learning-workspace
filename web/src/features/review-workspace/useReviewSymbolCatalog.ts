@@ -23,6 +23,7 @@ export function useReviewSymbolCatalog({
     isCfd ? CFD_SYMBOLS.map((item) => item.symbol) : ['BTCUSDT']
   );
   const [cfdSymbols, setCfdSymbols] = useState<CfdSymbol[]>(CFD_SYMBOLS);
+  const [exnessConfigured, setExnessConfigured] = useState(false);
   const [catalogLoading, setCatalogLoading] = useState(isCfd);
   const [catalogWarning, setCatalogWarning] = useState<string | null>(null);
   const [catalogTrusted, setCatalogTrusted] = useState(false);
@@ -47,6 +48,7 @@ export function useReviewSymbolCatalog({
         .then((catalog) => {
           if (cancelled) return;
           setCfdSymbols(catalog.symbols);
+          setExnessConfigured(catalog.exnessConfigured);
           setSymbols(catalog.symbols.map((item) => item.symbol));
           setCatalogWarning(catalog.warning);
           setCatalogTrusted(!catalog.stale && !catalog.warning);
@@ -131,6 +133,7 @@ export function useReviewSymbolCatalog({
   return {
     symbols,
     cfdSymbols,
+    exnessConfigured,
     catalogLoading,
     catalogWarning,
     catalogTrusted,

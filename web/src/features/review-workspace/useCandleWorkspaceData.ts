@@ -44,10 +44,38 @@ export function useCandleWorkspaceData(
   replayState: ReplayState,
   idleAnchorTimeMs: number | null = null,
   market: 'perpetual' | 'cfd' = 'perpetual',
-  enabled = true
+  enabled = true,
+  cfdSource: cfdApi.CfdDataSource = 'gate',
+  fullTrade?: { entryTimeMs: number; endTimeMs: number }
 ): CandleWorkspaceData {
-  const { fetchChartCandles, fetchEarlierCandles, fetchLaterCandles, fetchReplayCandles } =
-    market === 'cfd' ? cfdApi : marketApi;
+  const fetchChartCandles = useCallback(
+    (sym: string, tf: ReviewTimeframe, anchor: number, signal?: AbortSignal) =>
+      market === 'cfd'
+        ? cfdApi.fetchChartCandles(sym, tf, anchor, signal, cfdSource)
+        : marketApi.fetchChartCandles(sym, tf, anchor, signal),
+    [market, cfdSource]
+  );
+  const fetchEarlierCandles = useCallback(
+    (sym: string, tf: ReviewTimeframe, before: number, limit = 1000, signal?: AbortSignal) =>
+      market === 'cfd'
+        ? cfdApi.fetchEarlierCandles(sym, tf, before, limit, signal, cfdSource)
+        : marketApi.fetchEarlierCandles(sym, tf, before, limit, signal),
+    [market, cfdSource]
+  );
+  const fetchLaterCandles = useCallback(
+    (sym: string, tf: ReviewTimeframe, after: number, limit = 1000, cutoff?: number, signal?: AbortSignal) =>
+      market === 'cfd'
+        ? cfdApi.fetchLaterCandles(sym, tf, after, limit, cutoff, signal, cfdSource)
+        : marketApi.fetchLaterCandles(sym, tf, after, limit, cutoff, signal),
+    [market, cfdSource]
+  );
+  const fetchReplayCandles = useCallback(
+    (sym: string, tf: ReviewTimeframe, cursor: number, limit = 500, signal?: AbortSignal) =>
+      market === 'cfd'
+        ? cfdApi.fetchReplayCandles(sym, tf, cursor, limit, signal, cfdSource)
+        : marketApi.fetchReplayCandles(sym, tf, cursor, limit, signal),
+    [market, cfdSource]
+  );
   const [candles, setCandles] = useState<Candlestick[]>([]);
   const [coverage, setCoverage] = useState<CandleWorkspaceData['coverage']>(null);
   const [loading, setLoading] = useState(true);
@@ -84,8 +112,9 @@ export function useCandleWorkspaceData(
   // Idle switch anchors are one-shot fetch hints and must not stay in the
   // context key, otherwise live mode remains pinned to a historical window.
   const contextKey = useMemo(
-    () => `${market}:${symbol}:${timeframe}:${replayMode}:${replayAnchorTimeMs}:${daySession?.date ?? ''}`,
-    [market, replayAnchorTimeMs, replayMode, symbol, timeframe, daySession?.date]
+    () =>
+      `${market}:${market === 'cfd' ? cfdSource : 'bybit'}:${symbol}:${timeframe}:${replayMode}:${replayAnchorTimeMs}:${daySession?.date ?? ''}:${fullTrade?.entryTimeMs ?? ''}:${fullTrade?.endTimeMs ?? ''}`,
+    [market, cfdSource, replayAnchorTimeMs, replayMode, symbol, timeframe, daySession?.date, fullTrade?.entryTimeMs, fullTrade?.endTimeMs]
   );
 
   useEffect(() => {
@@ -119,6 +148,9 @@ export function useCandleWorkspaceData(
     setOfflineWarning(null);
     failedEdgeRef.current = null;
 
+    // The normal Bybit anchor request ends at the anchor. A completed trade
+    // needs candles on both sides, with room for the indicator warm-up.
+    const step = TIMEFRAME_SECONDS_MAP[timeframe] * 1000;
     const request =
       daySession
         ? (async () => {
@@ -127,12 +159,18 @@ export function useCandleWorkspaceData(
             if (!expected || expected.fromMs !== daySession.fromMs || expected.toMs !== daySession.toMs) {
               throw new Error('归档中的美股交易日不是完整交易日，请重新抽取');
             }
-            const batch = await cfdApi.fetchUsSessionCandles(symbol, daySession.fromMs, daySession.toMs, controller.signal);
+            const batch = await cfdApi.fetchUsSessionCandles(
+              symbol, daySession.fromMs, daySession.toMs, controller.signal, cfdSource
+            );
             if (batch.warning || !isCompleteMinuteSession(batch.candles, daySession)) {
               throw new Error(batch.warning || '该交易日分钟行情不完整，请重新抽取或重试加载');
             }
             return { ...batch, candles: aggregateUsSession(batch.candles, timeframe) };
           })()
+        : fullTrade && replayState.status === 'idle'
+        ? fetchLaterCandles(symbol, timeframe, fullTrade.entryTimeMs - 150 * step - 1,
+            Math.min(1000, 202 + Math.ceil((fullTrade.endTimeMs - fullTrade.entryTimeMs) / step)),
+            Math.min(Date.now(), fullTrade.endTimeMs + 50 * step), controller.signal)
         : replayState.status === 'idle'
         ? fetchChartCandles(
             symbol,
@@ -166,7 +204,7 @@ export function useCandleWorkspaceData(
           batch.warning ||
             (batch.candles.length === 0
               ? market === 'cfd'
-                ? 'Gate CFD 当前时段没有行情，可能处于休市或超出数据源历史范围，请调整复盘时间。'
+                ? `${cfdSource === 'exness' ? 'Exness 原生' : 'Gate CFD'} 当前时段没有行情，可能处于休市或超出数据源历史范围，请调整复盘时间。`
                 : `符号 ${symbol} (${TIMEFRAME_DISPLAY_MAP[timeframe]}) 当前时段没有 K 线。已尝试从 Bybit 拉取，可切换到 1h 或拖到更近的时间后重试。`
               : null)
         );
@@ -438,7 +476,7 @@ export function useCandleWorkspaceData(
     try {
       if (left == null || right == null) throw new Error('缺少相邻 K 线，请重新加载');
       const recovered = market === 'cfd'
-        ? await cfdApi.verifyCfdGap(symbol, timeframe, left, right, controller.signal)
+        ? await cfdApi.verifyCfdGap(symbol, timeframe, left, right, controller.signal, cfdSource)
         : await marketApi.fetchGapCandles(symbol, timeframe, left, right, controller.signal);
       if (controller.signal.aborted) return null;
       setError(null);
@@ -472,7 +510,7 @@ export function useCandleWorkspaceData(
         setCheckingGap(false);
       }
     }
-  }, [candles, market, symbol, timeframe]);
+  }, [candles, market, symbol, timeframe, cfdSource]);
 
   const previousReplayCursor = useCallback(async (): Promise<number | null> => {
     const replay = replayStateRef.current;

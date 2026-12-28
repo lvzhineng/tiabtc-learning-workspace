@@ -51,7 +51,7 @@ export function useReviewLocationPersistence({
             timeframe: tradeSetup.timeframe,
             timestampMs: tradeSetup.entryTimeMs,
             visibleSpan: 80,
-            replay: {
+            replay: tradeSetup.mode === 'full' ? null : {
               startTimeMs: Math.max(
                 MIN_REVIEW_TIMESTAMP_MS,
                 tradeSetup.entryTimeMs - 6 * timeframeMs('60')
@@ -103,6 +103,11 @@ export function useReviewLocationPersistence({
   const [showWeekendBands, setShowWeekendBands] = useState(
     initialUiPreferences.showWeekendBands
   );
+  const [preferredCfdSource, setPreferredCfdSource] = useState<'auto' | 'gate' | 'exness'>(() => {
+    if (!isCfd) return 'auto';
+    const saved = readLocalUiState('tiabtc-cfd-ui-v1').preferredSource;
+    return saved === 'exness' || saved === 'gate' ? saved : 'auto';
+  });
   const [showBarCount, setShowBarCount] = useState(
     initialUiPreferences.showBarCount
   );
@@ -184,6 +189,7 @@ export function useReviewLocationPersistence({
       showWeekendBands,
       showEma20: initialUiPreferences.showEma20,
       showBarCount,
+      ...(isCfd ? { preferredSource: preferredCfdSource } : {}),
     });
   }, [
     activeSymbol,
@@ -195,6 +201,7 @@ export function useReviewLocationPersistence({
     sessionBands,
     showWeekendBands,
     showBarCount,
+    preferredCfdSource,
     isCfd,
   ]);
 
@@ -234,6 +241,8 @@ export function useReviewLocationPersistence({
     setShowWeekendBands,
     showBarCount,
     setShowBarCount,
+    preferredCfdSource,
+    setPreferredCfdSource,
     lastPositionTimeMsRef,
     lastVisibleSpanRef,
     replayMemoryRef,

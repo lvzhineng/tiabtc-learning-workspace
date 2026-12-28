@@ -47,15 +47,13 @@ export function CandleCountdownOverlay({
     const host = label?.parentElement;
     if (!label || !host) return;
 
-    // Update synchronously inside ChartView's main-layer render callback so
-    // the badge stays locked to the candle price with zero 1-frame drag lag.
+    // Measure only on resize, never force layout inside a chart frame.
+    let hostWidth = host.clientWidth;
+    let labelWidth = label.offsetWidth;
+    let labelHeight = label.offsetHeight;
     const updatePosition = () => {
-      const currentLabel = labelRef.current;
-      if (!currentLabel) return;
-
       const priceY = chart.priceToCoordinate(candleRef.current.close);
-      const paneHeight = chart.paneSize().height;
-      const hostWidth = host.clientWidth;
+      const { width: priceScaleLeft, height: paneHeight } = chart.paneSize();
       if (
         priceY === null ||
         !Number.isFinite(priceY) ||
@@ -64,27 +62,30 @@ export function CandleCountdownOverlay({
         priceY < 0 ||
         priceY > paneHeight
       ) {
-        currentLabel.style.visibility = 'hidden';
+        label.style.visibility = 'hidden';
         return;
       }
 
-      const labelWidth = currentLabel.offsetWidth;
-      const labelHeight = currentLabel.offsetHeight;
-      const priceScaleLeft = chart.width();
-      const left = Math.max(
-        0,
-        Math.min(priceScaleLeft + 4, hostWidth - labelWidth - 2)
+      const left = Math.min(
+        priceScaleLeft + 4,
+        hostWidth - labelWidth - 2
       );
       const top = Math.min(
         paneHeight - labelHeight - 2,
         Math.max(2, priceY + 12)
       );
-      currentLabel.style.transform = `translate3d(${Math.round(left)}px, ${Math.round(top)}px, 0)`;
-      currentLabel.style.visibility = 'visible';
+      label.style.transform = `translate3d(${Math.max(0, Math.round(left))}px, ${Math.max(0, Math.round(top))}px, 0)`;
+      label.style.visibility = 'visible';
     };
+    const resizeObserver = new ResizeObserver(() => {
+      hostWidth = host.clientWidth;
+      labelWidth = label.offsetWidth;
+      labelHeight = label.offsetHeight;
+      updatePosition();
+    });
 
-    const resizeObserver = new ResizeObserver(updatePosition);
     resizeObserver.observe(host);
+    resizeObserver.observe(label);
     chart.subscribeVisibleLogicalRangeChange(updatePosition);
     updatePosition();
 

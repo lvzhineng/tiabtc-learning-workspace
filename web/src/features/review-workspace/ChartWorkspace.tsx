@@ -2,10 +2,11 @@ import { TradingSessionControl } from '@/chart/TradingSessionControl';
 import { useEffect, useState, useCallback, useMemo, useRef, type ReactNode } from 'react';
 import type { ReviewSession, ReviewSessionState } from '@/api/review-session-api';
 import type { ReviewArchiveSnapshot } from './ReviewSessionWorkspace';
-import { TRADE_SETUP_LEVELS, tradeSetupDrawings, type TradeSetupLink } from './trade-setup-link';
+import { tradeSetupDrawings, type TradeSetupLink, type TradeLinkChange } from './trade-setup-link';
+import { TradePlanBanner, TradePlanInput } from './TradePlanControls';
 import { serializeDrawing } from '@/features/drawings/drawing-engine';
 import { REVIEW_TIMEFRAMES, TIMEFRAME_DISPLAY_MAP, type ReviewTimeframe } from '@/domain/timeframe';
-import { formatChartTime } from '@/chart/chart-time';
+import type { CfdDataSource } from '@/api/cfd-api';
 import type { Candlestick } from '@/domain/candle';
 import type { PerpetualSymbolSearchItem } from '@/api/market-api';
 import { ChartCanvas } from '@/chart/ChartCanvas';
@@ -34,7 +35,6 @@ import {
   Download,
   RefreshCw,
   Search,
-  Target,
   Video,
 } from 'lucide-react';
 import '@/styles/review-workspace.css';
@@ -47,6 +47,7 @@ interface ChartWorkspaceProps {
   tradeSetup?: TradeSetupLink | null;
   tradeSetupWarning?: string | null;
   onClearTradeSetup?: () => void;
+  onChangeTradeSetup?: (change: TradeLinkChange) => void;
   archiveControls?: ReactNode;
   onArchiveSnapshotChange?: (snapshot: ReviewArchiveSnapshot) => void;
   onBeginArchive?: (state: ReviewSessionState, copyCurrentDrawings?: boolean) => Promise<void>;
@@ -61,6 +62,7 @@ export function ChartWorkspace({
   tradeSetup,
   tradeSetupWarning,
   onClearTradeSetup,
+  onChangeTradeSetup,
   archiveControls,
   onArchiveSnapshotChange,
   onBeginArchive,
@@ -77,6 +79,7 @@ export function ChartWorkspace({
   });
   const {
     initialLocation, restoredFreeReplay, restoredFocusTimeMs,
+    preferredCfdSource, setPreferredCfdSource,
     activeSymbol, setActiveSymbol, activeTimeframe, setActiveTimeframe,
     isLogScale, setIsLogScale, sessionBands, setSessionBands,
     showWeekendBands, setShowWeekendBands, showBarCount, setShowBarCount,
@@ -89,12 +92,32 @@ export function ChartWorkspace({
     symbols, cfdSymbols, catalogLoading, catalogWarning, catalogTrusted,
     waitingForSetupCatalog, linkedPerpetualSymbol, cfdPricePrecision,
     pickerSymbols, refreshCatalog, ensureSymbolAdded,
+    exnessConfigured,
   } = catalog;
+  const missingBatchSymbol = waitingForSetupCatalog && !catalogLoading && Boolean(tradeSetup?.batch);
+  const activeCfdMeta = isCfd ? cfdSymbols.find((item) => item.symbol === activeSymbol) : undefined;
+  const canUseExness = Boolean(isCfd && exnessConfigured && activeCfdMeta?.exnessSupported);
+  const isFxOrMetal = activeCfdMeta?.categoryId === 4 || activeCfdMeta?.categoryId === 1;
+  const requestedSource = tradeSetup?.source ?? preferredCfdSource;
+  const effectiveCfdSource: CfdDataSource =
+    canUseExness && (requestedSource === 'exness' || (requestedSource === 'auto' && isFxOrMetal))
+      ? 'exness'
+      : 'gate';
+  const sourceWarning = !catalogLoading && tradeSetup?.source === 'exness' && !canUseExness
+    ? '当前无法使用该品种的 Exness 原生行情，图中为 Gate CFD 参考报价，可能存在点差。' : null;
+  const sourceLabel = isCfd ? (effectiveCfdSource === 'exness' ? 'Exness Bid' : 'Gate CFD') : 'Bybit USDT 永续';
+  const selectSource = useCallback((source: CfdDataSource) => {
+    if (source === effectiveCfdSource) return;
+    if (tradeSetup) onChangeTradeSetup?.({ source });
+    else setPreferredCfdSource(source);
+  }, [effectiveCfdSource, tradeSetup, onChangeTradeSetup, setPreferredCfdSource]);
+  const waitingForExnessCatalog = Boolean(isCfd && catalogLoading && !exnessConfigured);
 
   const replay = useReplayController({
     market, activeSymbol, setActiveSymbol, activeTimeframe, setActiveTimeframe,
     initialSession, initialVideoContext, tradeSetup, onClearTradeSetup,
-    onBeginArchive, archiveBusy, waitingForSetupCatalog, restoredFreeReplay,
+    onBeginArchive, archiveBusy, effectiveCfdSource, restoredFreeReplay,
+    waitingForSetupCatalog: waitingForSetupCatalog || waitingForExnessCatalog,
     restoredFocusTimeMs, archiveViewport, isLogScale, sessionBands,
     showWeekendBands, lastPositionTimeMsRef, lastVisibleSpanRef,
     replayMemoryRef, scheduleStoredReviewLocation,
@@ -102,6 +125,7 @@ export function ChartWorkspace({
   const {
     replayState, setReplayState, daySession, setupEntryPending,
     setupEntryMarker, setupEntryWarning, handleLocateSetupEntry,
+    fullTrade, visibleExits, exitMarkers, setupRange, exitWarning,
     chartFocusTimeMs, setChartFocusTimeMs, focusRevision,
     setTimeframeSwitchAnchorTimeMs, archiveState, replayDataContextKey,
     videoReplayContext, systemMarkers, candles, loading, isLoadingEarlier,
@@ -109,7 +133,7 @@ export function ChartWorkspace({
     handleLoadLater, handleRetryLoad, previousDay, partialReplay,
     revealedCandles, visibleCandles, dayPriceRange, candleCountdownMs,
     handleStartReplay, handleBeginRandomReplay, handleStartDayReplay,
-    handleStartReplayFromCurrentPosition, handleStopReplay,
+    handleStartReplayFromCurrentPosition: startFromPosition, handleStopReplay,
     handleDoubleClickTime, handleNextBar, handlePrevBar, handleTogglePlay,
   } = replay;
 
@@ -124,7 +148,7 @@ export function ChartWorkspace({
 
   const { copyingChart, exportingChart, copyChart, exportChart } = useChartCapture({
     chartAreaRef, hoveredCandleRef, lastPositionTimeMsRef, visibleCandles,
-    activeSymbol, activeTimeframe, themeMode, isCfd,
+    activeSymbol, activeTimeframe, themeMode, isCfd, effectiveCfdSource,
   });
 
   const drawingWorkspace = useDrawingWorkspace(
@@ -139,6 +163,13 @@ export function ChartWorkspace({
   const {
     drawings, ready: drawingReady, selectedDrawingId, flushDrawingSaves, savingDrawings,
   } = drawingWorkspace;
+
+  const handleStartReplayFromCurrentPosition = useCallback(() => {
+    if (!fullTrade) return startFromPosition();
+    if (!savingDrawings && !archiveBusy && !loading && candles.length) {
+      onChangeTradeSetup?.({ mode: 'replay' });
+    }
+  }, [fullTrade, startFromPosition, savingDrawings, archiveBusy, loading, candles.length, onChangeTradeSetup]);
 
   const setupDrawings = useMemo(
     () => (tradeSetup ? tradeSetupDrawings(tradeSetup) : []),
@@ -162,7 +193,10 @@ export function ChartWorkspace({
     (nextTimeframe: ReviewTimeframe) => {
       if (daySession && !US_DAY_TIMEFRAMES.includes(nextTimeframe)) return;
       if (nextTimeframe === activeTimeframe) return;
-      onClearTradeSetup?.();
+      if (tradeSetup) {
+        onChangeTradeSetup?.({ interval: nextTimeframe });
+        setReplayState((state) => state.status === 'playing' ? { ...state, status: 'paused' } : state);
+      }
       const selectedDrawing = drawings.find((drawing) => drawing.id === selectedDrawingId);
       // Anchored text and notes store a screen fraction instead of a date.
       const lastAnchor = selectedDrawing?.points.at(-1)?.timestampMs;
@@ -172,7 +206,7 @@ export function ChartWorkspace({
       // Do not use hoveredCandle: crosshair hover would pin mid-history bars to
       // the right edge and shove the live tip off-screen after a timeframe switch.
       const anchorTimeMs =
-        drawingAnchorTimeMs ??
+        (fullTrade ? fullTrade.entryTimeMs : drawingAnchorTimeMs) ??
         replayAnchorTimeMs ??
         lastPositionTimeMsRef.current ??
         chartFocusTimeMs ??
@@ -184,7 +218,7 @@ export function ChartWorkspace({
     },
     [
       activeTimeframe, daySession, chartFocusTimeMs, drawings, lastPositionTimeMsRef,
-      onClearTradeSetup, replayState, scheduleStoredReviewLocation, selectedDrawingId,
+      tradeSetup, fullTrade, onChangeTradeSetup, setReplayState, replayState, scheduleStoredReviewLocation, selectedDrawingId,
       setActiveTimeframe, setChartFocusTimeMs, setTimeframeSwitchAnchorTimeMs,
     ]
   );
@@ -250,7 +284,7 @@ export function ChartWorkspace({
 
   // Drop an orphaned persisted symbol once a fresh directory confirms it is absent.
   useEffect(() => {
-    if (catalogLoading || !catalogTrusted || initialSession || symbols.includes(activeSymbol)) return;
+    if (catalogLoading || !catalogTrusted || initialSession || symbols.includes(activeSymbol) || missingBatchSymbol) return;
     if (!isCfd) {
       if (activeSymbol !== linkedPerpetualSymbol) setActiveSymbol(symbols[0]);
       return;
@@ -273,6 +307,7 @@ export function ChartWorkspace({
     );
   }, [
     activeSymbol, activeTimeframe, catalogLoading, catalogTrusted, symbols, tradeSetup,
+    missingBatchSymbol,
     cfdSymbols, initialSession, isCfd, lastPositionTimeMsRef, linkedPerpetualSymbol,
     onClearTradeSetup, replayMemoryRef, scheduleStoredReviewLocation, setActiveSymbol,
     setChartFocusTimeMs, setReplayState, setTimeframeSwitchAnchorTimeMs,
@@ -323,10 +358,13 @@ export function ChartWorkspace({
   const hoveredBar = hoveredCandle
     ? visibleCandles[lowerBoundCandle(visibleCandles, hoveredCandle.timestampMs)]
     : null;
+  // Live-mode extensions can append bars days beyond the selected trade.
+  const entryBar = fullTrade && setupEntryMarker && !setupEntryMarker.inGap
+    ? visibleCandles[lowerBoundCandle(visibleCandles, setupEntryMarker.timestampMs)] : null;
   const displayCandle =
     hoveredBar && hoveredBar.timestampMs === hoveredCandle?.timestampMs
       ? hoveredBar
-      : visibleCandles.at(-1);
+      : entryBar ?? visibleCandles.at(-1);
   const hasVisibleCandles = visibleCandles.length > 0;
   const bookmarkTimestampMs = loading
     ? null
@@ -340,10 +378,12 @@ export function ChartWorkspace({
     () => (daySession ? [] : sessionBands),
     [daySession, sessionBands]
   );
-  const displayedPricePrecision = useMemo(
-    () => cfdPricePrecision ?? candlePricePrecision(visibleCandles),
-    [visibleCandles, cfdPricePrecision]
-  );
+  const displayedPricePrecision = useMemo(() => {
+    if (effectiveCfdSource === 'exness' && visibleCandles.length > 0) {
+      return Math.max(cfdPricePrecision ?? 0, candlePricePrecision(visibleCandles));
+    }
+    return cfdPricePrecision ?? candlePricePrecision(visibleCandles);
+  }, [visibleCandles, cfdPricePrecision, effectiveCfdSource]);
   const readoutInfo: ReadoutInfo | null = useMemo(
     () => (displayCandle ? computeReadoutInfo(displayCandle, displayedPricePrecision) : null),
     [displayCandle, displayedPricePrecision]
@@ -352,15 +392,44 @@ export function ChartWorkspace({
   const chartToolbarStart = useMemo(() => (
     <>
       {isCfd ? (
-        <CfdSymbolPicker
-          symbols={pickerSymbols}
-          value={activeSymbol}
-          onChange={handleSymbolChange}
-          loading={catalogLoading}
-          warning={catalogWarning}
-          onRefresh={refreshCatalog}
-          openSignal={cfdPickerOpenSignal}
-        />
+        <>
+          <CfdSymbolPicker
+            symbols={pickerSymbols}
+            value={activeSymbol}
+            onChange={handleSymbolChange}
+            loading={catalogLoading}
+            warning={catalogWarning}
+            onRefresh={refreshCatalog}
+            openSignal={cfdPickerOpenSignal}
+          />
+          {canUseExness ? (
+            <div className="tf-segment" role="group" aria-label="全球市场行情源">
+              <button
+                type="button"
+                className={effectiveCfdSource === 'exness' ? 'active' : ''}
+                onClick={() => selectSource('exness')}
+                title="使用已连接 Exness 账户的原生 Bid K 线（与实盘点差/影线一致）"
+              >
+                Exness Bid
+              </button>
+              <button
+                type="button"
+                className={effectiveCfdSource === 'gate' ? 'active' : ''}
+                onClick={() => selectSource('gate')}
+                title="切换到 Gate CFD 公共行情"
+              >
+                Gate CFD
+              </button>
+            </div>
+          ) : (
+            <span
+              className="review-source-badge"
+              title={exnessConfigured ? 'Exness 暂未提供该品种，使用 Gate CFD 公共行情' : '当前使用 Gate CFD 公共行情'}
+            >
+              Gate CFD
+            </span>
+          )}
+        </>
       ) : (
         <button
           type="button"
@@ -401,6 +470,7 @@ export function ChartWorkspace({
     activeSymbol, activeTimeframe, catalogLoading, catalogWarning, cfdPickerOpenSignal,
     daySession, handleSymbolChange, handleTimeframeChange, isCfd, pickerSymbols,
     refreshCatalog, showSymbolSearch,
+    canUseExness, exnessConfigured, selectSource, effectiveCfdSource,
   ]);
 
   const chartToolbarLeft = useMemo(() => (
@@ -476,6 +546,7 @@ export function ChartWorkspace({
           更多 <ChevronDown size={12} />
         </summary>
         <div className="review-toolbar-options">
+          <TradePlanInput tab={isCfd ? 'cfd' : 'review'} />
           <ReplayBookmarks
             market={market}
             symbol={activeSymbol}
@@ -566,52 +637,15 @@ export function ChartWorkspace({
         </div>
       )}
 
-      {tradeSetup && (
-        <section className="review-setup-banner" aria-label="交易计划">
-          <div className="review-setup-heading">
-            <Target size={15} color="var(--accent-blue)" aria-hidden="true" />
-            <strong>交易计划 · {tradeSetup.symbol}</strong>
-            <span>{isCfd ? 'Gate CFD' : 'Bybit USDT 永续'}</span>
-            {tradeSetup.side && <span>{tradeSetup.side === 'long' ? '做多' : '做空'}</span>}
-            {tradeSetup.id && (
-              <span className="review-setup-id" title={tradeSetup.id}>
-                {tradeSetup.id}
-              </span>
-            )}
-            <time dateTime={new Date(tradeSetup.entryTimeMs).toISOString()}>
-              入场时间 {formatChartTime(tradeSetup.entryTimeMs)}
-            </time>
-          </div>
-          <dl className="review-setup-prices">
-            {TRADE_SETUP_LEVELS.map(({ key, label, color }) => {
-              const price = tradeSetup.prices[key];
-              if (price === undefined && key !== 'entry') return null;
-              return (
-                <div key={key} className={key === 'entry' ? 'review-setup-entry' : undefined}>
-                  <dt>
-                    <span style={{ backgroundColor: color }} aria-hidden="true" />
-                    {key === 'entry' ? '入场价' : label}
-                  </dt>
-                  <dd>{price ?? '未提供'}</dd>
-                </div>
-              );
-            })}
-          </dl>
-          <button
-            type="button"
-            className="ui-btn review-setup-locate"
-            onClick={handleLocateSetupEntry}
-            disabled={!setupEntryMarker}
-          >
-            定位入场
-          </button>
-        </section>
-      )}
+      {tradeSetup && <TradePlanBanner setup={tradeSetup} source={sourceLabel}
+        exits={visibleExits} canLocate={Boolean(setupEntryMarker)} range={Boolean(setupRange)}
+        onLocate={handleLocateSetupEntry} onChange={onChangeTradeSetup} onClose={onClearTradeSetup}
+        busy={savingDrawings || archiveBusy} />}
 
-      {(tradeSetupWarning || setupEntryWarning) && (
+      {(tradeSetupWarning || setupEntryWarning || sourceWarning || exitWarning) && (
         <div className="review-banner-warning" role="status">
           <AlertCircle size={14} />
-          <span>{[tradeSetupWarning, setupEntryWarning].filter(Boolean).join(' ')}</span>
+          <span>{[tradeSetupWarning, setupEntryWarning, sourceWarning, exitWarning].filter(Boolean).join(' ')}</span>
         </div>
       )}
 
@@ -641,7 +675,10 @@ export function ChartWorkspace({
             正在核验行情缺口…
           </div>
         )}
-        {loading && candles.length === 0 && (
+        {missingBatchSymbol && <div className="review-chart-loading" role="status">
+          全球市场目录中没有 {activeSymbol}，请选择其他交易或检查品种代码。
+        </div>}
+        {!missingBatchSymbol && loading && candles.length === 0 && (
           <div className="review-chart-loading">
             <RefreshCw size={20} className="spin" color="var(--accent-blue)" />
             <span>加载 K 线数据中...</span>
@@ -683,6 +720,7 @@ export function ChartWorkspace({
           isLogScale={isLogScale}
           themeMode={themeMode}
           focusTimeMs={chartFocusTimeMs}
+          focusRangeMs={setupRange}
           focusAnchorRatio={daySession ? 0.15 : tradeSetup ? 0.6 : undefined}
           focusRevision={focusRevision}
           indicatorScope={market}
@@ -701,6 +739,7 @@ export function ChartWorkspace({
           drawingWorkspace={drawingWorkspace}
           referenceDrawings={setupDrawings}
           entryMarker={setupEntryMarker}
+          exitMarkers={exitMarkers}
           showVolume={!isCfd}
           sessionBands={chartSessionBands}
           showWeekendBands={!daySession && showWeekendBands}

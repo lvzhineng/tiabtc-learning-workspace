@@ -14,6 +14,7 @@ export interface UseChartCaptureParams {
   activeTimeframe: ReviewTimeframe;
   themeMode: 'dark' | 'light';
   isCfd: boolean;
+  effectiveCfdSource: 'exness' | 'gate';
 }
 
 export function useChartCapture({
@@ -25,6 +26,7 @@ export function useChartCapture({
   activeTimeframe,
   themeMode,
   isCfd,
+  effectiveCfdSource,
 }: UseChartCaptureParams) {
   const [copyingChart, setCopyingChart] = useState(false);
   const [exportingChart, setExportingChart] = useState(false);
@@ -48,7 +50,7 @@ export function useChartCapture({
             ? undefined
             : `北京时间 ${formatChartTime(chartTimeMs, activeTimeframe)}`,
         timeframe: TIMEFRAME_DISPLAY_MAP[activeTimeframe],
-        source: isCfd ? 'Gate CFD' : 'Bybit',
+        source: isCfd ? (effectiveCfdSource === 'exness' ? 'Exness 原生 (Bid)' : 'Gate CFD') : 'Bybit',
       });
       await navigator.clipboard.write([new ClipboardItem({ 'image/png': png })]);
       toast.success('K 线图已复制到剪贴板');
@@ -66,6 +68,7 @@ export function useChartCapture({
     copyingChart,
     hoveredCandleRef,
     isCfd,
+    effectiveCfdSource,
     lastPositionTimeMsRef,
     themeMode,
     visibleCandles,
@@ -86,12 +89,12 @@ export function useChartCapture({
             ? undefined
             : `北京时间 ${formatChartTime(chartTimeMs, activeTimeframe)}`,
         timeframe: TIMEFRAME_DISPLAY_MAP[activeTimeframe],
-        source: isCfd ? 'Gate CFD' : 'Bybit 永续',
+        source: isCfd ? (effectiveCfdSource === 'exness' ? 'Exness 原生 (Bid)' : 'Gate CFD') : 'Bybit 永续',
       });
       const url = URL.createObjectURL(png);
       const anchor = document.createElement('a');
       anchor.href = url;
-      anchor.download = `${isCfd ? 'Gate-CFD' : 'Bybit'}-${activeSymbol}-${TIMEFRAME_DISPLAY_MAP[activeTimeframe]}-${Date.now()}.png`;
+      anchor.download = `${isCfd ? (effectiveCfdSource === 'exness' ? 'Exness-Bid' : 'Gate-CFD') : 'Bybit'}-${activeSymbol}-${TIMEFRAME_DISPLAY_MAP[activeTimeframe]}-${Date.now()}.png`;
       anchor.click();
       window.setTimeout(() => URL.revokeObjectURL(url), 1000);
       toast.success('图表图片已导出');
@@ -109,6 +112,7 @@ export function useChartCapture({
     exportingChart,
     hoveredCandleRef,
     isCfd,
+    effectiveCfdSource,
     lastPositionTimeMsRef,
     themeMode,
     visibleCandles,

@@ -1,93 +1,88 @@
-# AI 单子展示接口
+# 交易复盘链接
 
-Agent 从交易计划中提取品种、入场时间、方向和价位，生成链接交给用户。每条链接展示一笔计划，由 `tab` 选择行情来源和工作台。
+在本机启动工作台。打开「行情复盘」或「全球市场」，选择「更多 → 粘贴交易 JSON」，粘贴一笔交易对象或同一工作台的交易数组，点「在新标签页打开」。也可由脚本生成链接。
 
-## 调用方式
+[查看 BTCUSDT 分批平仓示例](http://127.0.0.1:3000/?tab=review#plan=%7B%22symbol%22%3A%22BTCUSDT%22%2C%22source%22%3A%22bybit%22%2C%22interval%22%3A%225%22%2C%22entryTime%22%3A%222026-11-17T15%3A00%3A00%2B08%3A00%22%2C%22side%22%3A%22long%22%2C%22entry%22%3A64518.2%2C%22sl%22%3A64300%2C%22tp%22%3A%5B64600%2C65000%5D%2C%22exits%22%3A%5B%7B%22time%22%3A%222026-11-17T15%3A10%3A00%2B08%3A00%22%2C%22price%22%3A64600%7D%2C%7B%22time%22%3A%222026-11-17T15%3A30%3A00%2B08%3A00%22%2C%22price%22%3A64560%7D%5D%2C%22mode%22%3A%22full%22%2C%22id%22%3A%22demo%22%7D)。以下为演示数据，成交价格仅用于说明格式。
 
-- 方法和路径为 `GET /`，用 URL 查询参数传入计划。打开后返回工作台 HTML，交易计划由浏览器渲染。
-- 本机前端地址默认为 `http://127.0.0.1:3000/`。工作台需已启动。使用自定义地址时，以用户浏览器能访问的工作台前端地址为准。
-- 打开链接为只读展示。用户可在页面通过「复盘档案 → 保存本次复盘」把计划价位线保存到独立档案。
-
-- [打开 Bybit BTCUSDT 多单示例，北京时间 2026-11-17 15:00](http://127.0.0.1:3000/?tab=review&symbol=BTCUSDT&interval=5&t=1794898800000&side=long&entry=64518.2&sl=64300&tp=65000&id=bybit-demo)
-- [打开 Gate CFD EURJPY 空单示例，北京时间 2026-11-23 06:30](http://127.0.0.1:3000/?tab=cfd&symbol=EURJPY&interval=5&t=1795386600000&side=short&entry=173.84&sl=174.114&tp=173.735&id=example-01)
-
-## 参数
-
-| 参数 | 必填 | 格式和含义 |
-| --- | --- | --- |
-| `tab` | 是 | `review` 打开「行情复盘」，读取 Bybit USDT 永续。 `cfd` 打开「全球市场」，读取 Gate CFD。 |
-| `symbol` | 是 | Bybit 使用 `BTCUSDT`、`ETHUSDT` 等紧凑的 USDT 永续代码。Gate CFD 使用 `EURJPY`、`XAUUSD`、`NAS100` 等目录代码。 |
-| `t` | 是 | 入场标注时间。使用 Unix 毫秒整数，或带时区的 ISO 8601，例如 `2026-11-23T06:30:00+08:00`。取值从 `1500000000000` 起，且不得晚于浏览器当前时间。 |
-| `interval` | 否 | K 线周期。可选 `1`、`5`、`15`、`60`、`240`、`D`、`W`，分别对应 1 分钟、5 分钟、15 分钟、1 小时、4 小时、日线、周线。省略时为 `5`。 |
-| `side` | 否 | `long`（做多）或 `short`（做空）。兼容 `多` 和 `空`。 |
-| `entry` | 否 | 计划入场价。蓝色实线及入场价圆点。省略时，图表只标记可定位的入场时间。 |
-| `sl` | 否 | 计划止损价。红色虚线。 |
-| `tp` | 否 | 计划止盈价。绿色虚线。 |
-| `swing` | 否 | 计划波段目标价。橙色虚线。 |
-| `id` | 否 | 显示在计划摘要中的编号或短标题。页面取去除首尾空白后的前 100 个字符。 |
-
-四个价位均使用所选品种及行情来源的报价单位，传有限正数，使用小数点。只传原计划给出的参数。缺少品种或可定位的时间时，先补齐这两个字段。方向和价位缺失时可直接省略。优先用 `URLSearchParams` 构造查询串。若手动拼接，必须将时区里的 `+` 编码为 `%2B`。
-
-- Bybit 在线时，目录中的 USDT 永续合约可直接打开，包括尚未加入本机合约列表的 `LTCUSDT`。如需预先核对，可请求 `GET /api/symbols/search?q=LTCUSDT&limit=1`，精确匹配返回的 `symbols[].symbol`。离线时使用本机已有的 Bybit 行情。
-- Gate CFD 品种可通过 `GET /api/cfd/symbols` 核对，匹配返回的 `symbols[].symbol`。使用目录代码。
-
-## Agent 生成链接示例
-
-下面的 JavaScript 接收已确认的品种代码和 Unix 毫秒。ISO 8601 输入自带明确时区时，可先用 `Date.parse()` 得到毫秒。
-
-```js
-function buildTradeDisplayUrl(signal, origin = 'http://127.0.0.1:3000') {
-  const url = new URL('/', origin)
-  const tab = signal.tab ?? 'cfd'
-  if (tab !== 'review' && tab !== 'cfd') {
-    throw new Error('tab 必须是 review 或 cfd')
-  }
-  const symbol = signal.symbol?.trim().toUpperCase()
-  const symbolPattern = tab === 'review' ? /^[A-Z0-9]{3,15}USDT$/ : /^[A-Z0-9][A-Z0-9._-]{0,39}$/
-  if (!symbol || !symbolPattern.test(symbol)) {
-    throw new Error('请提供所选市场的有效品种代码')
-  }
-  if (!Number.isSafeInteger(signal.t) || signal.t < 1500000000000 || signal.t > Date.now()) {
-    throw new Error('t 必须是有效的历史 Unix 毫秒')
-  }
-  url.searchParams.set('tab', tab)
-  url.searchParams.set('symbol', symbol)
-  url.searchParams.set('t', String(signal.t))
-
-  for (const key of ['interval', 'side', 'entry', 'sl', 'tp', 'swing', 'id']) {
-    const value = signal[key]
-    if (value != null && String(value).trim() !== '') {
-      url.searchParams.set(key, String(value))
+```json
+{
+  "symbol": "BTCUSDT",
+  "source": "bybit",
+  "interval": "5",
+  "entryTime": "2026-11-17T15:00:00+08:00",
+  "side": "long",
+  "entry": 64518.2,
+  "sl": 64300,
+  "tp": [
+    64600,
+    65000
+  ],
+  "exits": [
+    {
+      "time": "2026-11-17T15:10:00+08:00",
+      "price": 64600
+    },
+    {
+      "time": "2026-11-17T15:30:00+08:00",
+      "price": 64560
     }
-  }
-  return url.toString()
+  ],
+  "mode": "full",
+  "id": "demo"
 }
-
-const link = buildTradeDisplayUrl({
-  tab: 'review',
-  symbol: 'BTCUSDT',
-  interval: '5',
-  t: Date.parse('2026-11-17T15:00:00+08:00'),
-  side: 'long',
-  entry: 64518.2,
-  sl: 64300,
-  tp: 65000,
-  id: 'bybit-demo',
-})
 ```
 
-Agent 可以直接返回可点击的链接，并在链接文字中注明品种、方向和入场价。只生成链接时，交付状态写「复盘链接已生成」。需要确认实际呈现时，在浏览器检查「交易计划」摘要里的品种、方向、北京时间和价位。
+只定位入场时间时，最少传入 `{"symbol":"BTCUSDT","entryTime":1794898800000}`。缺少方向、价格或实际成交记录时可省略相应字段。
 
-## 页面结果
+## 用脚本生成链接
 
-| 情况 | 页面表现 |
+```js
+function reviewUrl(tab, plan, index = 1, origin = 'http://127.0.0.1:3000') {
+  const url = new URL('/', origin)
+  url.searchParams.set('tab', tab)
+  const fragment = new URLSearchParams({ plan: JSON.stringify(plan) })
+  if (index !== 1) fragment.set('index', String(index))
+  url.hash = fragment.toString()
+  return url.href
+}
+
+const link = reviewUrl('cfd', [
+  { symbol: 'EURJPY', source: 'gate', entryTime: '2026-11-23T06:30:00+08:00',
+    side: 'short', entry: 173.84, sl: 174.114, tp: 173.735 },
+  { symbol: 'XAUUSD', source: 'exness', entryTime: '2026-11-23T16:00:00+08:00',
+    interval: '15', mode: 'full' }
+])
+```
+
+`tab=review` 进入 Bybit USDT 永续行情复盘，`tab=cfd` 进入全球市场。单笔和多笔使用同一格式，多笔可用「上一笔」「下一笔」切换，`index` 从 1 开始。当前笔的周期、展示模式和行情源调整会更新地址栏，其他笔保持原设置。单次最多 50 笔，JSON 文本最多 16000 个 UTF-16 代码单元。某些聊天或表格软件可能会截断长链接，遇到这种情况可拆分数组或直接粘贴 JSON。
+
+浏览器通过 `GET /` 打开前端。使用 `#plan` 时，浏览器不会把片段随页面请求发送到服务器。图表仍按品种和时间请求行情。链接包含整组原始输入，能被浏览器历史、剪贴板和收到链接的人读取。只填写展示所需字段，不要放入凭据或账户隐私信息。
+
+## 交易字段
+
+| 字段 | 含义 |
 | --- | --- |
-| 入场时间对应已收盘 K 线 | 回放暂停在该根 K 线。蓝色竖线指向该线，有入场价时以实心圆标记计划价。 |
-| 入场时间落在可定位的短缺口 | 显示行情缺失提示，有入场价时在空档以空心圆标记计划价。 |
-| 休市或缺少可定位的行情 | 摘要仍显示交易计划及价位。 |
-| 入场时间、品种代码格式或周期无效 | 页面提示参数问题。 |
-| Bybit 目录中无此合约或目录暂不可用 | 页面保留原交易计划，并显示合约校验结果。目录恢复后可点「重试」。 |
-| Gate CFD 目录中无此品种 | 页面提示并切换到可用品种。 |
-| 可选方向或价位无效 | 页面提示并忽略相应字段，其余有效字段照常展示。 |
+| `symbol` | 必填。永续合约用 BTCUSDT 等紧凑代码，全球市场用 XAUUSD、EURJPY、NAS100 等目录代码。 |
+| `entryTime` | 必填。Unix 毫秒或带时区 ISO 8601。最早为 1500000000000 毫秒，所有时间均不得晚于当前时间。页面显示北京时间。 |
+| `source` | 行情复盘使用 `bybit`。全球市场可指定 `gate` 或 `exness`，省略时沿用本机行情偏好。Exness 需已连接且支持该品种，否则显示 Gate CFD 参考报价并提示。 |
+| `mode` | 默认 `replay` 暂停在入场 K 线收盘处。选择 `full` 查看全程及后续行情。 |
+| `interval` | 默认 `5`。支持 `1`、`5`、`15`、`60`、`240`、`D`、`W`。 |
+| `side` | `long` 或 `short`，也可用多、空。 |
+| `entry`、`sl`、`swing` | 入场、止损、波段目标价。各价位均为有限正数，单位与行情源一致。 |
+| `tp` | 一个止盈价，或按计划顺序排列的最多 10 个止盈价，例如 `[64600,65000]`。 |
+| `exits` | 按时间升序提供的平仓明细数组，最多 30 笔。每项含 `time` 和 `price`，时间不能早于入场。仅展示传入的成交，不推算数量、盈亏或是否全部平仓。 |
+| `id` | 计划的展示编号或短标题，最多 100 个字符。 |
 
-页面时间统一显示为北京时间。拖动后可点「定位入场」重新聚焦，按右方向键逐根推进。刷新有效的计划链接会重新定位入场。切换品种或周期、退出或重新开始回放时，当前计划参数和临时标记会被清除。
+回放时只展示已揭示时段内的平仓点，平仓时间恰好等于下一根开盘时会等到该时段揭示。切周期保留进度，刷新回到所选周期的入场 K 线。「查看全程」聚焦入场到最后一笔平仓，可点「从入场回放」重新开始。首次全程加载保留入场前约 150 根预热区间，最多请求 1000 根。超出窗口或遇到休市时保留成交摘要并提示，可切换更大周期。没有行情的位置不补造 K 线。
+
+蓝线为入场，红色和绿色区域分别指向止损与最后一个止盈目标，紫色标记代表实际传入的平仓点。R 表示目标价差与止损价差之比，不包含手续费。临时标记不写入公共画线，手动「保存本次复盘」可将计划水平线复制进独立档案。要保留原始分批成交和整组交易，请使用「复制交易链接」。
+
+原有表格链接仍支持 `?tab=review&symbol=BTCUSDT&t=1794898800000&interval=5` 形式，`t` 对应 `entryTime`。手动拼接时区中的加号需写为 `%2B`。
+
+## 打开本机已有交易
+
+在「仓位复盘」或「bit浪浪实盘分析」选中一笔，点「复制链接」。工作台会按 ID 切到 K 线视图，必要时放宽列表筛选并跳到对应页。找不到记录会提示核对，不会自动同步账户。
+
+- 仓位使用 `/?tab=positions#venue=gate&positionId=…`。必须同时指定平台和原始仓位编号，平台可为 `gate`、`bitget`、`gate-cfd` 或 `exness`。
+- 交割单使用 `/?tab=bitlang#tradeId=…`，传入快照中的交易 ID。
+- 编号按字符串传递，用 `URLSearchParams` 编码。此类链接只包含定位信息，需要接收方本机存在对应数据。

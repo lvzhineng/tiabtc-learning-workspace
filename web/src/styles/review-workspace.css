@@ -89,10 +89,64 @@
   font-variant-numeric: tabular-nums;
 }
 
-.review-setup-locate {
-  margin-inline-start: auto;
+.review-plan-actions, .review-plan-input > div {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  margin-left: auto;
+  gap: 5px;
+  font-variant-numeric: tabular-nums;
 }
 
+.review-plan-actions .ui-btn {
+  padding: 5px 8px;
+  font-size: 12px;
+}
+
+.review-setup-prices small, .review-plan-exits summary {
+  color: var(--text-secondary);
+}
+
+.review-plan-exits { position: relative; }
+.review-plan-exits summary { cursor: pointer; }
+.review-plan-exits > div {
+  position: absolute;
+  z-index: 20;
+  right: 0;
+  top: calc(100% + 8px);
+  max-height: 32vh;
+  overflow: auto;
+  white-space: nowrap;
+  background: var(--surface-elevated);
+  border: 1px solid var(--border-color);
+  box-shadow: var(--shadow-pop);
+  border-radius: var(--radius-md);
+}
+
+.review-plan-exits span { display: block; padding: 6px 12px; }
+.review-plan-input { display: grid; gap: 8px; font-size: 12px; }
+.review-plan-input textarea {
+  background: var(--bg-dark-900);
+  color: var(--text-primary);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-sm);
+  padding: 8px;
+  font: 12px/1.5 var(--font-mono);
+  resize: vertical;
+}
+
+.review-source-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 28px;
+  padding: 0 9px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-color);
+  background: var(--bg-dark-700);
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 600;
+}
 .review-toolbar-more {
   position: relative;
 }
@@ -111,6 +165,8 @@
 }
 
 .review-toolbar-options {
+  max-height: calc(100vh - 130px);
+  overflow: auto;
   position: absolute;
   top: calc(100% + 6px);
   right: 0;

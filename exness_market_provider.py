@@ -143,6 +143,7 @@ class ExnessMarketDataProvider:
         self.clock_offset_ms = 0
         self.request_count = 0
         self.access_points = {}
+        self.instruments_cache = {}
         self.opener = _SessionOpener()
         self.max_requests_per_read = 8
 
@@ -287,6 +288,29 @@ class ExnessMarketDataProvider:
             raise RuntimeError("Exness返回的账户与连接账户不一致")
         currency = data.get("settings", {}).get("currency")
         return str(currency) if isinstance(currency, str) and re.fullmatch(r"[A-Z]{3,8}", currency) else None
+
+    def fetch_instruments(self, credentials, force_refresh=False):
+        scope = market_scope(credentials)
+        cached = self.instruments_cache.get(scope)
+        if not force_refresh and cached and time.monotonic() - cached[0] < 3600:
+            return cached[1]
+        data = self._get(
+            self._access_point(credentials),
+            f"/v1/configuration/accounts/{credentials['accountId']}/instruments",
+            credentials,
+        )
+        rows = data.get("instruments")
+        if not isinstance(rows, list):
+            raise RuntimeError("Exness品种目录格式无效")
+        supported = frozenset(
+            str(item).strip().upper()
+            for item in rows
+            if isinstance(item, str) and str(item).strip()
+        )
+        if len(self.instruments_cache) >= 8:
+            self.instruments_cache.clear()
+        self.instruments_cache[scope] = (time.monotonic(), supported)
+        return supported
 
     def fetch(self, credentials, symbol, interval, start, end):
         if not re.fullmatch(r"[A-Za-z0-9._-]{1,11}", symbol):

@@ -10,7 +10,10 @@ export interface TradePricePoint {
   selected: boolean;
 }
 
+export type ReviewOverlay = (ctx: CanvasRenderingContext2D, scale: FrameScale, viewport: OverlayRenderContext['viewport']) => void;
+
 export interface ChartAnnotations {
+  reviewOverlay?: ReviewOverlay;
   levels: ReturnType<typeof previousDayLevels>;
   points: TradePricePoint[];
   markers: Map<number, SystemMarker[]>;
@@ -20,7 +23,7 @@ export interface ChartAnnotations {
 /** Read-only annotations share the price pane, never the editable drawing store. */
 export function drawTradePrices(
   ctx: CanvasRenderingContext2D, { data, viewport }: OverlayRenderContext,
-  scale: FrameScale, { levels, points, markers, trajectory }: ChartAnnotations,
+  scale: FrameScale, { levels, points, markers, trajectory, reviewOverlay }: ChartAnnotations,
 ) {
   const { x: left, y: top, width, height } = viewport.chartRect;
   const right = left + width;
@@ -28,6 +31,11 @@ export function drawTradePrices(
   ctx.beginPath();
   ctx.rect(left, top, width, height);
   ctx.clip();
+  if (reviewOverlay) {
+    ctx.save();
+    reviewOverlay(ctx, scale, viewport);
+    ctx.restore();
+  }
   ctx.font = '11px Arial, sans-serif';
   ctx.textAlign = 'right';
   ctx.setLineDash([6, 4]);

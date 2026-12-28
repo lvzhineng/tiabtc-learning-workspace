@@ -645,7 +645,7 @@ textarea::placeholder {
   animation: spin 0.9s linear infinite;
 }
 
-@media (max-width: 1280px) {
+@media (max-width: 1440px) {
   .app-title-text em {
     display: none;
   }
@@ -655,7 +655,7 @@ textarea::placeholder {
   }
 }
 
-@media (max-width: 1080px) {
+@media (max-width: 1280px) {
   .app-header {
     grid-template-columns: auto minmax(0, 1fr) auto;
     gap: 10px;
@@ -666,7 +666,9 @@ textarea::placeholder {
   }
 
   .app-nav {
-    justify-content: center;
+    justify-content: safe center;
+    overflow-x: auto;
+    scrollbar-width: none;
   }
 
   .app-status-text {
@@ -674,7 +676,7 @@ textarea::placeholder {
   }
 }
 
-@media (max-width: 860px) {
+@media (max-width: 990px) {
   .app-nav-btn span {
     display: none;
   }

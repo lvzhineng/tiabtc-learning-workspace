@@ -45,6 +45,11 @@ from market_data_provider import CcxtBybitMarketDataProvider
 from performance_metrics import performance_snapshot, record_request_duration
 from position_fill_assignment import assign_fills_to_positions
 from review_session_store import ReviewSessionNotFoundError, ReviewSessionStore
+from pa_scanner_service import (
+    PaScannerService,
+    ScanAlreadyRunningError,
+    ensure_scanner_tables,
+)
 from workspace_schema import (
     WORKSPACE_TABLES_SQL,
     check_workspace_version,
@@ -233,6 +238,7 @@ def initialize_database():
         connection.execute("PRAGMA journal_mode=WAL")
         connection.executescript(WORKSPACE_TABLES_SQL)
         migrate_workspace_schema(connection, GLOBAL_DRAWING_SCOPE)
+        ensure_scanner_tables(connection)
         connection.execute(
             "CREATE INDEX IF NOT EXISTS idx_chart_drawings_scope ON chart_drawings (symbol)"
         )
@@ -361,6 +367,20 @@ def list_candles(symbol, interval, start_timestamp, end_timestamp):
     return market_candle_store.list_candles(
         read_database, symbol, interval, start_timestamp, end_timestamp
     )
+
+
+PA_SCANNER_SERVICE = PaScannerService(
+    database=database,
+    read_database=read_database,
+    database_lock=DATABASE_LOCK,
+    market_data_provider=MARKET_DATA_PROVIDER,
+    get_offline_mode=get_offline_mode,
+    interval_milliseconds=INTERVAL_MILLISECONDS,
+    latest_closed_candle_timestamp=latest_closed_candle_timestamp,
+    historical_missing_cached_ranges=historical_missing_cached_ranges,
+    list_candles=list_candles,
+    save_candles=save_candles,
+)
 
 
 def warm_up_market_provider():
@@ -747,6 +767,29 @@ def save_exness_connection(payload):
         exness_market_provider=EXNESS_MARKET_PROVIDER,
         encrypt_fn=_encrypt_secret,
     )
+
+
+def get_exness_supported_symbols(*, refresh=False, offline=False):
+    state = get_exness_connection_state()
+    if not state["configured"]:
+        return False, frozenset()
+    scope = state["marketKey"]
+    if not offline:
+        try:
+            return True, EXNESS_MARKET_PROVIDER.fetch_instruments(
+                load_exness_credentials(), force_refresh=refresh
+            )
+        except (RuntimeError, ValueError):
+            pass
+    cached = EXNESS_MARKET_PROVIDER.instruments_cache.get(scope)
+    if cached:
+        return True, cached[1]
+    with read_database() as connection:
+        rows = connection.execute(
+            "SELECT DISTINCT symbol FROM exness_market_candles WHERE scope = ?",
+            (scope,),
+        ).fetchall()
+    return True, frozenset(row["symbol"] for row in rows)
 
 
 EXNESS_REPLAY = ExnessReplayData(
@@ -1238,6 +1281,15 @@ class StudyHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         parsed = urlparse(self.path)
         query = parse_qs(parsed.query)
+        if parsed.path == "/api/strategy/vwap":
+            from vwap_strategy.service import review
+            try:
+                result = review(query, get_offline_mode())
+            except (ValueError, RuntimeError) as error:
+                return self.send_json(HTTPStatus.BAD_REQUEST, {"error": str(error)})
+            except (OSError, IndexError, TypeError):
+                return self.send_json(HTTPStatus.BAD_GATEWAY, {"error": "Binance 现货行情读取失败，请检查网络或代理后重试。"})
+            return self.send_json(HTTPStatus.OK, result)
         if parsed.path == "/api/performance":
             return self.send_json(HTTPStatus.OK, performance_snapshot())
         if parsed.path == "/api/storage/summary":
@@ -1303,26 +1355,39 @@ class StudyHandler(BaseHTTPRequestHandler):
             except ReviewSessionNotFoundError as error:
                 return self.send_json(HTTPStatus.NOT_FOUND, {"error": str(error)})
         if parsed.path == "/api/cfd/symbols":
+            refresh = query.get("refresh", [""])[0] == "1"
+            offline = get_offline_mode()
+            payload = CFD_CATALOG.get(refresh=refresh, offline=offline)
+            exness_configured, exness_instruments = get_exness_supported_symbols(
+                refresh=refresh, offline=offline
+            )
+            symbols = [
+                {**item, "exnessSupported": item["symbol"] in exness_instruments}
+                for item in payload["symbols"]
+            ]
             return self.send_json(
                 HTTPStatus.OK,
-                CFD_CATALOG.get(
-                    refresh=query.get("refresh", [""])[0] == "1",
-                    offline=get_offline_mode(),
-                ),
+                {**payload, "exnessConfigured": exness_configured, "symbols": symbols},
             )
         if parsed.path == "/api/cfd/verify-gap":
             try:
-                recovered = CFD_REPLAY.verify_gap(
-                    query.get("symbol", [""])[0],
-                    query.get("interval", [""])[0],
-                    int(query.get("left", ["0"])[0]),
-                    int(query.get("right", ["0"])[0]),
-                    offline=get_offline_mode(),
-                )
-                return self.send_json(
-                    HTTPStatus.OK,
-                    {"candles": recovered, "confirmedBreak": not recovered},
-                )
+                source = (query.get("source", ["gate"])[0] or "gate").strip().lower()
+                if source not in {"gate", "exness"}:
+                    raise ValueError("不支持的全球市场数据源")
+                symbol = query.get("symbol", [""])[0]
+                interval = query.get("interval", [""])[0]
+                left = int(query.get("left", ["0"])[0])
+                right = int(query.get("right", ["0"])[0])
+                if source == "exness":
+                    validate_cfd_scope(symbol, interval)
+                    recovered = EXNESS_REPLAY.verify_gap(
+                        symbol, interval, left, right, offline=get_offline_mode()
+                    )
+                else:
+                    recovered = CFD_REPLAY.verify_gap(
+                        symbol, interval, left, right, offline=get_offline_mode()
+                    )
+                return self.send_json(HTTPStatus.OK, {"candles": recovered, "confirmedBreak": not recovered})
             except ValueError as error:
                 return self.send_json(HTTPStatus.BAD_REQUEST, {"error": str(error)})
             except RuntimeError as error:
@@ -1332,18 +1397,22 @@ class StudyHandler(BaseHTTPRequestHandler):
                 def optional_time(name):
                     value = query.get(name, [""])[0]
                     return int(value) if value else None
-
-                payload = CFD_REPLAY.load(
-                    query.get("symbol", [""])[0],
-                    query.get("interval", [""])[0],
-                    anchor=optional_time("anchor"),
-                    before=optional_time("before"),
-                    after=optional_time("after"),
-                    replay_cursor=optional_time("replayCursor"),
-                    cutoff=optional_time("cutoff"),
-                    limit=int(query.get("limit", ["500"])[0]),
+                source = (query.get("source", ["gate"])[0] or "gate").strip().lower()
+                if source not in {"gate", "exness"}:
+                    raise ValueError("不支持的全球市场数据源")
+                symbol = query.get("symbol", [""])[0]
+                interval = query.get("interval", [""])[0]
+                kwargs = dict(
+                    anchor=optional_time("anchor"), before=optional_time("before"),
+                    after=optional_time("after"), replay_cursor=optional_time("replayCursor"),
+                    cutoff=optional_time("cutoff"), limit=int(query.get("limit", ["500"])[0]),
                     offline=get_offline_mode(),
                 )
+                if source == "exness":
+                    validate_cfd_scope(symbol, interval)
+                    payload = EXNESS_REPLAY.load(symbol, interval, **kwargs)
+                else:
+                    payload = CFD_REPLAY.load(symbol, interval, **kwargs)
                 return self.send_json(HTTPStatus.OK, payload)
             except ValueError as error:
                 return self.send_json(HTTPStatus.BAD_REQUEST, {"error": str(error)})
@@ -1375,6 +1444,8 @@ class StudyHandler(BaseHTTPRequestHandler):
                 return self.send_json(HTTPStatus.OK, {"trades": get_paper_trades(symbol)})
             except ValueError as error:
                 return self.send_json(HTTPStatus.BAD_REQUEST, {"error": str(error)})
+        if parsed.path == "/api/scanner/state":
+            return self.send_json(HTTPStatus.OK, PA_SCANNER_SERVICE.get_scanner_state())
         if parsed.path == "/api/state":
             return self.send_json(HTTPStatus.OK, load_state())
         if parsed.path == "/api/chart/config":
@@ -1593,7 +1664,14 @@ class StudyHandler(BaseHTTPRequestHandler):
                 return self.send_json(HTTPStatus.OK, save_bitlang_tag_map(payload))
             if parsed.path == "/api/bitlang-review/drawings":
                 return self.send_json(HTTPStatus.OK, save_bitlang_drawing(payload))
-        except SyncInProgressError as error:
+            if parsed.path == "/api/scanner/run":
+                state = PA_SCANNER_SERVICE.start_async_scan(
+                    timeframes=payload.get("timeframes"),
+                    force_refresh_universe=bool(payload.get("forceRefreshUniverse")),
+                    trigger_type="manual",
+                )
+                return self.send_json(HTTPStatus.ACCEPTED, state)
+        except (SyncInProgressError, ScanAlreadyRunningError) as error:
             return self.send_json(HTTPStatus.CONFLICT, {"error": str(error)})
         except ReviewSessionNotFoundError as error:
             return self.send_json(HTTPStatus.NOT_FOUND, {"error": str(error)})
@@ -1655,6 +1733,17 @@ class StudyHandler(BaseHTTPRequestHandler):
                     {"drawings": replace_bitlang_drawings(payload)},
                 )
             except (ValueError, json.JSONDecodeError, AttributeError) as error:
+                return self.send_json(HTTPStatus.BAD_REQUEST, {"error": str(error)})
+        if path == "/api/scanner/config":
+            try:
+                payload = self.read_json_body()
+                if "autoEnabled" not in payload:
+                    raise ValueError("缺少 autoEnabled 参数")
+                return self.send_json(
+                    HTTPStatus.OK,
+                    PA_SCANNER_SERVICE.set_auto_enabled(payload["autoEnabled"]),
+                )
+            except (ValueError, TypeError, json.JSONDecodeError, AttributeError) as error:
                 return self.send_json(HTTPStatus.BAD_REQUEST, {"error": str(error)})
         if path == "/api/chart/config":
             try:
@@ -1766,6 +1855,7 @@ if __name__ == "__main__":
     initialize_database()
     EXNESS_IMPORTER.scan()
     threading.Thread(target=EXNESS_IMPORTER.watch, name="exness-file-import", daemon=True).start()
+    PA_SCANNER_SERVICE.start_scheduler()
     if not get_offline_mode():
         threading.Thread(
             target=warm_up_market_provider,
@@ -1781,4 +1871,5 @@ if __name__ == "__main__":
     except KeyboardInterrupt:
         pass
     finally:
+        PA_SCANNER_SERVICE.stop_scheduler()
         server.server_close()

@@ -8,10 +8,27 @@ import { recordPerformance, performanceSamples } from '../src/ui/performance-rec
 import { rememberCandleWindow, sliceCachedCandleWindow } from '../src/api/candle-window-cache';
 import type { Candlestick } from '../src/domain/candle';
 import type { ReviewPosition } from '../src/features/position-review/position-review-types';
-import { tradeSetupDrawings, parseTradeSetupLink, readTradeSetupSearch } from '../src/features/review-workspace/trade-setup-link';
+import { tradeSetupDrawings, parseTradeSetupLink, readTradeSetupSearch, updateTradeLink } from '../src/features/review-workspace/trade-setup-link';
 import { serializeDrawing } from '../src/features/drawings/drawing-engine';
 
 const base = Date.UTC(2024, 0, 1);
+
+test('JSON trade links validate nested fills, targets and selection before rendering', () => {
+  const plan = { symbol: 'BTCUSDT', entryTime: base, entry: 100, tp: [101, 102],
+    exits: [{ time: base + 1, price: 101 }, { time: base + 2, price: 102 }] };
+  const query = (data: unknown) => new URLSearchParams({ tab: 'review', plan: JSON.stringify(data) });
+  const parsed = parseTradeSetupLink(query(plan));
+  expect(tradeSetupDrawings(parsed.setup!).map((item) => item.text)).toEqual(['入场', '止盈 1', '止盈 2']);
+  for (const data of [[], null, [plan, {}], { ...plan, source: 'exness' }, { ...plan, mode: 'other' },
+    { ...plan, exits: plan.exits.slice().reverse() }, { ...plan, exits: [{ time: base - 1, price: 1 }] },
+    { ...plan, exits: [{ time: base, price: -1 }] }, { ...plan, exits: [null] }]) {
+    expect(parseTradeSetupLink(query(data)).setup).toBeNull();
+  }
+  const search = updateTradeLink(query([plan, plan]).toString(), { interval: '60' });
+  const next = updateTradeLink(search, { index: 2 });
+  expect(parseTradeSetupLink(new URLSearchParams(next)).setup?.timeframe).toBe('5');
+  expect(parseTradeSetupLink(new URLSearchParams(search)).setup?.timeframe).toBe('60');
+});
 
 test('CFD approval links decode Shanghai entry time and use millisecond drawing points', () => {
   const query = new URLSearchParams('tab=cfd&symbol=eurjpy&t=2026-11-23T06:25:00%2B08:00&side=空&entry=173.84&sl=174.114&tp=173.735&id=01');

@@ -13,11 +13,11 @@ import { coordinateToChartTimestampMs } from './chart-time';
 import type {
   DrawingToolState,
 } from '@/features/drawings/drawing-types';
-import { TradePlanOverlay, type ChartEntryMarker } from '@/features/drawings/ChartDrawingOverlay';
+import { TradePlanOverlay, type ChartEntryMarker, type ChartExitMarker } from '@/features/drawings/ChartDrawingOverlay';
 import { CandleCountdownOverlay } from '@/chart/CandleCountdownOverlay';
 import { candlePriceFormat } from './chart-price';
 import { lowerBoundCandle, preserveCandleViewport } from './candle-retention';
-import type { TradePricePoint } from './TradePricePrimitive';
+import type { TradePricePoint, ReviewOverlay } from './TradePricePrimitive';
 import { createPortal } from 'react-dom';
 import { useNativeDrawings } from './native-drawings';
 import type { DrawingWorkspace } from '@/features/review-workspace/useDrawingWorkspace';
@@ -44,6 +44,7 @@ interface ChartCanvasProps {
   focusAnchorRatio?: number;
   initialVisibleSpan?: number;
   systemMarkers?: SystemMarker[];
+  reviewOverlay?: ReviewOverlay;
   tradePricePoints?: TradePricePoint[];
   onCrosshairMove?: (candle: Candlestick | null) => void;
   onDoubleClickTime?: (timestampMs: number) => void;
@@ -59,6 +60,7 @@ interface ChartCanvasProps {
   drawingWorkspace?: DrawingWorkspace;
   referenceDrawings?: DrawingToolState[];
   entryMarker?: ChartEntryMarker;
+  exitMarkers?: ChartExitMarker[];
   showVolume?: boolean;
   /** Reference Asia/Europe/US equity sessions with automatic DST. */
   sessionBands?: TradingSession[];
@@ -161,6 +163,7 @@ export const ChartCanvas = memo(function ChartCanvas({
   focusAnchorRatio = FOCUS_VIEWPORT_RATIO,
   initialVisibleSpan = 120,
   systemMarkers,
+  reviewOverlay,
   tradePricePoints,
   onCrosshairMove,
   onDoubleClickTime,
@@ -172,6 +175,7 @@ export const ChartCanvas = memo(function ChartCanvas({
   drawingWorkspace,
   referenceDrawings,
   entryMarker,
+  exitMarkers,
   showVolume = false,
   sessionBands = [],
   showWeekendBands = false,
@@ -185,6 +189,7 @@ export const ChartCanvas = memo(function ChartCanvas({
   const containerRef = useRef<HTMLDivElement>(null);
   const chartRef = useRef<ChartView | null>(null);
   const referencePrices = referenceDrawings?.map((drawing) => drawing.points[0].price) ?? [];
+  for (const exit of exitMarkers ?? []) referencePrices.push(exit.price);
   const referenceMin = referencePrices.length ? Math.min(...referencePrices) : undefined;
   const referenceMax = referencePrices.length ? Math.max(...referencePrices) : undefined;
   const prevBarsCountRef = useRef<number>(0);
@@ -753,9 +758,9 @@ export const ChartCanvas = memo(function ChartCanvas({
     }
     chartRef.current?.setAnnotations({
       markers, points: tradePricePoints ?? [], trajectory: trajectoryPoints,
-      levels: previousDayLevels(previousDayCandles ?? []),
+      levels: previousDayLevels(previousDayCandles ?? []), reviewOverlay,
     });
-  }, [chartReady, systemMarkers, tradePricePoints, trajectoryPoints, previousDayCandles]);
+  }, [chartReady, systemMarkers, tradePricePoints, trajectoryPoints, previousDayCandles, reviewOverlay]);
 
   useEffect(() => {
     chartRef.current?.setSessionBands(
@@ -832,8 +837,8 @@ export const ChartCanvas = memo(function ChartCanvas({
                 themeMode={themeMode}
               />
             )}
-          {(referenceDrawings?.length || entryMarker) ? (
-            <TradePlanOverlay chart={chartRef.current} levels={referenceDrawings} entry={entryMarker} />
+          {(referenceDrawings?.length || entryMarker || exitMarkers?.length) ? (
+            <TradePlanOverlay chart={chartRef.current} levels={referenceDrawings} entry={entryMarker} exits={exitMarkers} />
           ) : null}
         </>, chartRef.current.plot)}
       </div>

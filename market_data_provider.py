@@ -20,6 +20,7 @@ CCXT_TIMEFRAMES = {
     "W": "1w",
 }
 MARKET_CATALOG_TTL_SECONDS = 30 * 60
+TOP_UNIVERSE_TTL_SECONDS = 60 * 60
 
 
 class CcxtBybitMarketDataProvider:
@@ -58,6 +59,9 @@ class CcxtBybitMarketDataProvider:
         self._perpetual_catalog_loaded_at = 0.0
         self._catalog_refreshing = False
         self._catalog_refresh_attempted_at = 0.0
+        self._top_universe_lock = threading.Lock()
+        self._top_universe = []
+        self._top_universe_loaded_at = 0.0
 
     def apply_proxy(self, proxy_url=None):
         effective = workspace_config.effective_proxy_url(getproxies) if not proxy_url else str(proxy_url).strip()
@@ -294,6 +298,146 @@ class CcxtBybitMarketDataProvider:
                 break
             cursor = next_cursor
 
+        return [
+            candles_by_timestamp[timestamp]
+            for timestamp in sorted(candles_by_timestamp)
+        ]
+
+    @staticmethod
+    def _compact_usdt_symbol_from_ticker(ticker, markets):
+        info = ticker.get("info") if isinstance(ticker.get("info"), dict) else {}
+        raw_id = str(info.get("symbol") or "").strip().upper()
+        if re.fullmatch(r"[A-Z0-9]{3,15}USDT", raw_id):
+            return raw_id
+        ccxt_sym = str(ticker.get("symbol") or "").strip()
+        market = (markets or {}).get(ccxt_sym)
+        if isinstance(market, dict):
+            market_id = str(market.get("id") or "").strip().upper()
+            if re.fullmatch(r"[A-Z0-9]{3,15}USDT", market_id):
+                return market_id
+        if ccxt_sym.endswith("/USDT:USDT"):
+            candidate = ccxt_sym[:-10].upper() + "USDT"
+            if re.fullmatch(r"[A-Z0-9]{3,15}USDT", candidate):
+                return candidate
+        return ""
+
+    @staticmethod
+    def _safe_float(value, default=0.0):
+        try:
+            parsed = float(value)
+            return parsed if math.isfinite(parsed) else default
+        except (TypeError, ValueError):
+            return default
+
+    def fetch_top_usdt_perpetual_symbols(self, limit=100, force_refresh=False):
+        target_limit = max(1, min(int(limit), 200))
+        with self._top_universe_lock:
+            if (
+                not force_refresh
+                and self._top_universe
+                and time.monotonic() - self._top_universe_loaded_at
+                < TOP_UNIVERSE_TTL_SECONDS
+            ):
+                return [dict(item) for item in self._top_universe[:target_limit]]
+
+        with self._catalog_state_lock:
+            catalog = list(self._perpetual_catalog)
+        if not catalog or force_refresh:
+            self._refresh_perpetual_catalog()
+            with self._catalog_state_lock:
+                catalog = list(self._perpetual_catalog)
+
+        catalog_by_symbol = {item["symbol"]: item for item in catalog}
+        try:
+            with self.request_lock:
+                tickers = self.exchange.fetch_tickers(params={"category": "linear"})
+        except (ccxt.BaseError, OSError, TimeoutError, ConnectionError) as error:
+            raise RuntimeError(f"CCXT Bybit 行情榜单请求失败：{error}") from error
+
+        markets = self.exchange.markets or {}
+        ranked_by_symbol = {}
+        for ticker in (tickers or {}).values():
+            if not isinstance(ticker, dict):
+                continue
+            symbol = self._compact_usdt_symbol_from_ticker(ticker, markets)
+            if not symbol or (catalog_by_symbol and symbol not in catalog_by_symbol):
+                continue
+            info = ticker.get("info") if isinstance(ticker.get("info"), dict) else {}
+            quote_volume = self._safe_float(
+                ticker.get("quoteVolume")
+                if ticker.get("quoteVolume") is not None
+                else info.get("turnover24h"),
+                0.0,
+            )
+            last_price = self._safe_float(
+                ticker.get("last")
+                if ticker.get("last") is not None
+                else info.get("lastPrice"),
+                0.0,
+            )
+            raw_pct = ticker.get("percentage")
+            if raw_pct is not None:
+                change_pct = self._safe_float(raw_pct, 0.0)
+            elif info.get("price24hPcnt") is not None:
+                change_pct = self._safe_float(info.get("price24hPcnt"), 0.0) * 100.0
+            else:
+                change_pct = 0.0
+
+            base = (
+                catalog_by_symbol[symbol]["base"]
+                if symbol in catalog_by_symbol
+                else symbol[:-4]
+            )
+            ranked_by_symbol[symbol] = {
+                "symbol": symbol,
+                "base": base,
+                "quote": "USDT",
+                "quoteVolume": quote_volume,
+                "last": last_price,
+                "percentage": change_pct,
+            }
+
+        ranked = sorted(
+            ranked_by_symbol.values(),
+            key=lambda item: (-item["quoteVolume"], item["symbol"]),
+        )
+        with self._top_universe_lock:
+            self._top_universe = ranked[:200]
+            self._top_universe_loaded_at = time.monotonic()
+        return [dict(item) for item in ranked[:target_limit]]
+
+    def fetch_recent_candles(self, symbol, interval, limit=200):
+        timeframe = CCXT_TIMEFRAMES.get(interval)
+        if timeframe is None:
+            raise ValueError("不支持该 K 线周期")
+        ccxt_symbol = self.to_ccxt_symbol(symbol)
+        page_limit = max(1, min(int(limit), 1000))
+        try:
+            with self.request_lock:
+                rows = self.exchange.fetch_ohlcv(
+                    ccxt_symbol,
+                    timeframe=timeframe,
+                    limit=page_limit,
+                    params={"category": "linear"},
+                )
+        except (ccxt.BaseError, OSError, TimeoutError, ConnectionError) as error:
+            raise RuntimeError(f"CCXT Bybit 最新 K 线请求失败：{error}") from error
+
+        candles_by_timestamp = {}
+        for row in rows or []:
+            if len(row) < 6:
+                continue
+            timestamp = int(row[0])
+            candles_by_timestamp[timestamp] = (
+                symbol,
+                interval,
+                timestamp,
+                float(row[1]),
+                float(row[2]),
+                float(row[3]),
+                float(row[4]),
+                float(row[5]),
+            )
         return [
             candles_by_timestamp[timestamp]
             for timestamp in sorted(candles_by_timestamp)

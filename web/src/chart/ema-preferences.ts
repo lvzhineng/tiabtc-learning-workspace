@@ -1,7 +1,7 @@
 import { readLocalUiState, storedBoolean, writeLocalUiState } from '@/ui/persistence/local-ui-state';
 import type { EmaVisibility } from './ema';
 
-export type IndicatorScope = 'perpetual' | 'cfd' | 'position' | 'bitlang';
+export type IndicatorScope = 'perpetual' | 'cfd' | 'position' | 'bitlang' | 'strategy';
 export type EmaPreferences = { visibility: EmaVisibility; collapsed: boolean };
 const key = (scope: IndicatorScope) => `tiabtc-chart-indicators-${scope}-v1`;
 

@@ -1,4 +1,5 @@
 import { TradingSessionControl } from '@/chart/TradingSessionControl';
+import { CopyRecordLink, useRecordLink } from '@/features/review-workspace/RecordLink';
 import {
   useCallback,
   useDeferredValue,
@@ -462,6 +463,10 @@ export function BitlangTradeWorkspace({
     setFocusRevision((revision) => revision + 1);
   }, []);
 
+  const recordLinkState = useRecordLink('bitlang', dataReady && !error,
+    viewMode === 'chart' ? selectedTrade?.id : undefined,
+    (id) => annotatedTrades.find((trade) => trade.id === id)?.id, openTradeOnChart);
+
   const applyManualTimeframe = useCallback((next: ReviewTimeframe) => {
     setAutoTimeframe(false);
     setTimeframe(next);
@@ -603,6 +608,7 @@ export function BitlangTradeWorkspace({
     ]
   );
 
+  if (recordLinkState) return recordLinkState;
   if (error) {
     return (
       <div className="bitlang-state">
@@ -928,6 +934,7 @@ export function BitlangTradeWorkspace({
                   </div>
                 </div>
                 <div className="bitlang-chart-header-end">
+                  <CopyRecordLink target={{ tradeId: selectedTrade.id }} />
                   <button
                     type="button"
                     className={`posrev-detail-toggle ${showDetails ? 'active' : ''}`}

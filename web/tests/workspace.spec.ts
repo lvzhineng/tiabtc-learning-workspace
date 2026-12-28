@@ -57,7 +57,11 @@ async function mockApi(page: Page, requests: string[] = []) {
     else if (path === '/api/state') response = { records: {} };
     else if (path === '/api/videos/source') response = { url: '', total: 0 };
     else if (path === '/api/settings') response = { invites: { gate: '', bitget: '' } };
-    else if (path === '/api/storage/summary') response = { databaseBytes: 0, walBytes: 0, reclaimableBytes: 0, totalCandleRows: 0, caches: [], retiredFlow: { tableCount: 0, tables: [], rows: 0 }, assets: { positions: 0, notes: 0, tags: 0, drawings: 0, reviewSessions: 0, learningItems: 0 } };
+    else if (path === '/api/storage/summary') response = {
+      databaseBytes: 0, walBytes: 0, reclaimableBytes: 0, totalCandleRows: 0, caches: [],
+      retiredFlow: { tableCount: 0, tables: [], rows: 0 },
+      assets: { positions: positions.length, notes: 0, tags: 0, drawings: 0, reviewSessions: 0, learningItems: 0 },
+    };
     else if (path === '/api/performance') response = { capacity: 200, samples: [] };
     else if (path === '/api/bitlang-review') response = { notes: { [tradeId(2)]: '已保存复盘笔记' }, tags: [{ id: 1, name: '趋势', color: '#3b82f6' }], tagMap: { [tradeId(1)]: [1] } };
     else if (path.endsWith('/drawings')) {
@@ -299,7 +303,9 @@ test('Gate CFD approval links pause at the entry bar, keep levels read-only and 
   await expect(timeMarker).toBeVisible();
   await expect(timeMarker.locator('circle')).toHaveCount(0);
   await page.getByRole('button', { name: '1h', exact: true }).click();
-  await expect(labels).toHaveCount(0);
+  await expect(labels).toHaveText(['波段目标']);
+  await expect(page).toHaveURL(/interval=60/);
+  await page.getByRole('button', { name: '关闭交易计划' }).click();
   await expect(timeMarker).toHaveCount(0);
   await expect(page).toHaveURL(/\?tab=cfd$/);
   await page.goto(entryLink);
@@ -355,6 +361,9 @@ test('Bybit approval opens an unregistered perpetual, reveals the entry bar and 
   await expect(controls).toContainText('当前 K 线: 2024-01-01 08:00');
   await page.locator('.chart-canvas-price-pane').hover({ position: { x: 200, y: 200 } });
   await page.getByRole('button', { name: '1h', exact: true }).click();
+  await expect(page).toHaveURL(/interval=60/);
+  await expect(page.getByRole('region', { name: '交易计划' })).toContainText('LTCUSDT');
+  await page.getByRole('button', { name: '关闭交易计划' }).click();
   await expect(page).toHaveURL(/\?tab=review$/);
   await expect(page.getByRole('region', { name: '交易计划' })).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'LTCUSDT', exact: true })).toBeVisible();
@@ -371,7 +380,7 @@ test('CFD approval errors stay in Global Markets and video links keep their own 
   await expect(page.getByRole('button', { name: '全球市场品种' })).toContainText('XAUUSD');
   await expect(page.getByRole('button', { name: '1h', exact: true })).toHaveClass('active');
   await page.goto('/?tab=cfd&symbol=EURJPY&t=invalid');
-  await expect(page.getByText(/策略审批链接的入场时间无效/)).toBeVisible();
+  await expect(page.getByText(/交易链接的入场时间无效/)).toBeVisible();
   await page.clock.setFixedTime(new Date(base + 2_000));
   await page.goto(`/?tab=cfd&symbol=NAS100&t=${base}&entry=100`);
   await expect(page.getByText(/入场时间暂无对应的 Gate CFD K 线/)).toBeVisible();
@@ -387,6 +396,130 @@ test('CFD approval errors stay in Global Markets and video links keep their own 
   expect(new URL(page.url()).searchParams.has('t')).toBe(false);
   await page.getByRole('button', { name: '全球市场', exact: true }).click();
   await expect(page).toHaveURL(/\?tab=cfd$/);
+});
+
+test('trade marker follows the chart during continuous drag without changing replay time', async ({ page }) => {
+  await mockApi(page);
+  const plan = { symbol: 'BTCUSDT', entryTime: base, interval: '5', entry: 100, sl: 99, tp: [101, 102] };
+  await page.goto('/?tab=review#' + new URLSearchParams({ plan: JSON.stringify(plan) }));
+  const marker = page.getByRole('img', { name: '入场 · 100' }).locator('circle');
+  await expect(marker).toBeVisible();
+  const plot = page.locator('[data-review-plot]');
+  const box = (await plot.boundingBox())!;
+  const x = Math.round(box.x + box.width * 0.35);
+  const y = Math.round(box.y + box.height * 0.45);
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  const start = await marker.evaluate((circle, x0) => {
+    const startX = Number(circle.getAttribute('cx'));
+    const errors: number[] = [];
+    // TradeCanvas handles document mousemove; sample after it schedules the
+    // frame. Pointermove fires earlier and would observe the previous frame.
+    const onMove = (event: MouseEvent) => {
+      const expected = startX + event.clientX - x0;
+      requestAnimationFrame(() => errors.push(Math.abs(Number(circle.getAttribute('cx')) - expected)));
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', () => {
+      window.removeEventListener('mousemove', onMove);
+      circle.setAttribute('data-drag-errors', JSON.stringify(errors));
+    }, { once: true });
+    return startX;
+  }, x);
+  await page.mouse.move(x + 240, y, { steps: 40 });
+  await page.mouse.up();
+  await expect.poll(async () => Number(await marker.getAttribute('cx')) - start).toBeCloseTo(240, 0);
+  const samples: number[] = JSON.parse((await marker.getAttribute('data-drag-errors'))!);
+  // Allow coalesced input on a busy machine, but reject a systematic one-step lag.
+  expect(samples.length).toBeGreaterThan(10);
+  expect(samples.filter((error) => error < 1).length).toBeGreaterThan(samples.length * 0.8);
+  await expect(page.locator('.free-replay-controls')).toContainText('当前 K 线: 2024-01-01 08:00');
+});
+
+test('JSON trade links hide future fills, reveal the full trade and switch records independently', async ({ page }) => {
+  await mockApi(page);
+  const plan = [
+    { symbol: 'BTCUSDT', entryTime: base, entry: 100, sl: 99, tp: [101, 102],
+      exits: [{ time: base + 600000, price: 101 }, { time: base + 1800000, price: 102 }] },
+    { symbol: 'ETHUSDT', entryTime: base, interval: '15', entry: 101 },
+  ];
+  await page.goto('/?tab=review#' + new URLSearchParams({ plan: JSON.stringify(plan) }));
+  await expect(page.getByRole('img', { name: '入场 · 100' })).toBeVisible();
+  await expect(page.locator('.review-plan-exits')).toHaveCount(0);
+  await expect(page.getByRole('img', { name: /平仓/ })).toHaveCount(0);
+  await page.getByRole('button', { name: '查看全程' }).click();
+  await expect(page.getByRole('img', { name: /平仓/ })).toHaveCount(2);
+  await page.keyboard.press('ArrowRight');
+  await expect(page.getByRole('button', { name: '查看全程' })).toBeVisible();
+  await expect(page.locator('.review-plan-exits')).toHaveCount(0);
+  await expect(page.getByRole('img', { name: '入场 · 100' })).toBeVisible();
+  await page.getByRole('button', { name: '查看全程' }).click();
+  await expect(page.getByRole('button', { name: '定位交易' })).toBeEnabled();
+  await page.getByRole('button', { name: '15m', exact: true }).click();
+  await expect(page.getByRole('button', { name: '定位交易' })).toBeEnabled();
+  await page.getByRole('button', { name: '下一笔', exact: true }).click();
+  await expect(page.locator('.review-setup-banner')).toContainText('ETHUSDT');
+  await expect(page.locator('.review-plan-exits')).toHaveCount(0);
+  await page.reload();
+  await expect(page.locator('.review-setup-banner')).toContainText('ETHUSDT');
+  await page.getByRole('button', { name: '上一笔', exact: true }).click();
+  await expect(page.getByRole('button', { name: '从入场回放' })).toBeVisible();
+  await expect(page.getByRole('img', { name: /平仓/ })).toHaveCount(2);
+});
+
+test('pasted JSON opens an encoded fragment without sending the plan in the query', async ({ page }) => {
+  await mockApi(page);
+  await page.goto('/?tab=review');
+  await page.locator('.review-toolbar-more summary').click();
+  await page.getByRole('button', { name: '粘贴交易 JSON' }).click();
+  const plan = { symbol: 'BTCUSDT', entryTime: '2024-01-01T08:00:00+08:00', id: '复盘 + 分批 & #1' };
+  await page.getByLabel(/交易 JSON ·/).fill(JSON.stringify(plan));
+  // Intercept the new tab before it can load the app or contact the API.
+  await page.context().route('**/?tab=review', (route) => route.fulfill({ contentType: 'text/html', body: 'fixture' }));
+  const opened = page.waitForEvent('popup');
+  await page.getByRole('button', { name: '在新标签页打开' }).click();
+  const tab = await opened;
+  const url = new URL(tab.url());
+  expect(url.search).toBe('?tab=review');
+  expect(JSON.parse(new URLSearchParams(url.hash.slice(1)).get('plan')!)).toEqual(plan);
+  await tab.close();
+});
+
+test('JSON trade links use the selected CFD source and label fallback quotes', async ({ page }) => {
+  await mockApi(page);
+  await page.route('**/api/cfd/symbols', (route) => route.fulfill({ json: {
+    exnessConfigured: true, symbols: [{ symbol: 'XAUUSD', exnessSupported: true }, { symbol: 'NAS100' }],
+  } }));
+  const sources: string[] = [];
+  await page.route('**/api/cfd/candles?*', async (route) => {
+    sources.push(new URL(route.request().url()).searchParams.get('source') ?? 'gate');
+    return route.fallback();
+  });
+  const plan = ['XAUUSD', 'NAS100', 'UNKNOWN'].map((symbol) => ({ symbol, source: 'exness', entryTime: base }));
+  await page.goto('/?tab=cfd#' + new URLSearchParams({ plan: JSON.stringify(plan) }));
+  await expect(page.locator('.review-setup-banner')).toContainText('Exness Bid');
+  await expect.poll(() => sources[0]).toBe('exness');
+  await page.getByRole('button', { name: 'Gate CFD', exact: true }).click();
+  await expect(page.locator('.review-setup-banner')).toContainText('Gate CFD');
+  await expect.poll(() => sources.at(-1)).toBe('gate');
+  await page.getByRole('button', { name: '下一笔', exact: true }).click();
+  await expect(page.getByText(/图中为 Gate CFD 参考报价/)).toBeVisible();
+  await page.getByRole('button', { name: '下一笔', exact: true }).click();
+  await expect(page.getByText(/全球市场目录中没有 UNKNOWN/)).toBeVisible();
+  await page.getByRole('button', { name: '上一笔', exact: true }).click();
+  await expect(page.locator('.review-setup-banner')).toContainText('NAS100');
+});
+
+test('record links resolve the correct venue and reject absent IDs', async ({ page }) => {
+  await mockApi(page);
+  await page.goto('/?tab=positions#venue=gate&positionId=2');
+  await expect(page.locator('.bitlang-chart-header .posrev-exchange-badge')).toHaveText('Gate');
+  await page.goto('/?tab=positions#venue=bitget&positionId=2');
+  await expect(page.getByText(/未找到该仓位/)).toBeVisible();
+  await page.goto('/?tab=bitlang#tradeId=' + tradeId(2));
+  await expect(page.locator('.bitlang-chart-header .posrev-header-pnl')).toContainText('+20.00 USDT');
+  await page.goto('/?tab=bitlang#tradeId=missing');
+  await expect(page.getByText(/当前交割单中未找到/)).toBeVisible();
 });
 
 test('explicitly saving a CFD approval creates an independent archive with the temporary levels', async ({ page }) => {
@@ -407,6 +540,7 @@ test('explicitly saving a CFD approval creates an independent archive with the t
     } else if (path.endsWith('/drawings')) {
       await route.fulfill({ json: { drawings } });
     } else if (path.endsWith('/approval-archive')) {
+      if (request.method() === 'PUT' && archive) Object.assign(archive, request.postDataJSON());
       await route.fulfill({ json: archive });
     } else {
       await route.fulfill({ json: { sessions: [] } });
@@ -430,8 +564,12 @@ test('explicitly saving a CFD approval creates an independent archive with the t
   } } });
   expect(drawings.filter((drawing) => drawing.toolType === 'HorizontalLine').map((drawing) => drawing.options.text))
     .toEqual(['入场', '止损', '止盈']);
+  // Let pending viewport saves finish while the fixture still intercepts requests.
+  const archiveStatus = page.locator('.review-archives-panel [role="status"]');
+  await expect(archiveStatus).toHaveText('已保存');
   await page.reload();
   await checkDrawingTree(page, ['画线 global', '入场', '止损', '止盈']);
+  await expect(archiveStatus).toHaveText('已保存');
   expect(publicDrawingWrites).toHaveLength(0);
 });
 

@@ -10,7 +10,7 @@ import { formatChartTime } from '@/chart/chart-time';
 import { readLocalUiState, writeLocalUiState } from '@/ui/persistence/local-ui-state';
 import { toast } from '@/ui/feedback/toast';
 import { ChartWorkspace } from './ChartWorkspace';
-import type { TradeSetupLink } from './trade-setup-link';
+import type { TradeSetupLink, TradeLinkChange } from './trade-setup-link';
 import '@/styles/review-sessions.css';
 
 export type ReviewArchiveSnapshot = {
@@ -29,7 +29,7 @@ type ArchiveError = {
 };
 
 export function ReviewSessionWorkspace({
-  initialVideoContext, themeMode = 'dark', market = 'perpetual', tradeSetup, tradeSetupWarning, onClearTradeSetup,
+  initialVideoContext, themeMode = 'dark', market = 'perpetual', tradeSetup, tradeSetupWarning, onClearTradeSetup, onChangeTradeSetup,
 }: {
   initialVideoContext?: VideoReviewContext | null;
   themeMode?: 'dark' | 'light';
@@ -37,6 +37,7 @@ export function ReviewSessionWorkspace({
   tradeSetup?: TradeSetupLink | null;
   tradeSetupWarning?: string | null;
   onClearTradeSetup?: () => void;
+  onChangeTradeSetup?: (change: TradeLinkChange) => void;
 }) {
   const storageKey = `tiabtc-review-session-${market}-v1`;
   const [initialId] = useState(() => {
@@ -284,6 +285,7 @@ export function ReviewSessionWorkspace({
   return <ChartWorkspace key={session?.id ?? 'public'}
     initialSession={session} initialVideoContext={session ? session.state.videoContext : initialVideoContext}
     tradeSetup={tradeSetup} tradeSetupWarning={tradeSetupWarning} onClearTradeSetup={onClearTradeSetup}
+    onChangeTradeSetup={onChangeTradeSetup}
     themeMode={themeMode} market={market} archiveControls={archiveControls}
     onArchiveSnapshotChange={onSnapshotChange} onBeginArchive={beginArchive} archiveBusy={busy} />;
 }

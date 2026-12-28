@@ -7,6 +7,8 @@ import {
   BarChart2,
   ListChecks,
   Moon,
+  Radar,
+  ChartCandlestick,
   Sun,
   Tags,
   Globe2,
@@ -16,12 +18,13 @@ import {
 import { readLocalUiState, storedBoolean, writeLocalUiState } from '@/ui/persistence/local-ui-state';
 import { ShortcutHelpModal } from '@/ui/feedback/ShortcutHelpModal';
 import { SettingsModal } from '@/app/SettingsModal';
-import { TRADE_SETUP_PARAMS, parseTradeSetupLink, readTradeSetupSearch } from '@/features/review-workspace/trade-setup-link';
+import { TRADE_SETUP_PARAMS, parseTradeSetupLink, readTradeSetupSearch, updateTradeLink, type TradeLinkChange } from '@/features/review-workspace/trade-setup-link';
 import type { VideoItem } from '@/features/learning/learning-types';
 import type { VideoReviewContext } from '@/domain/review-context';
 import { parseVideoPublishedTimeMs } from '@/chart/chart-time';
+import type { ScannerSignal } from '@/api/scanner-api';
 
-type WorkspaceTab = 'learning' | 'review' | 'cfd' | 'bitlang' | 'positions';
+type WorkspaceTab = 'learning' | 'review' | 'cfd' | 'bitlang' | 'positions' | 'scanner' | 'strategy';
 export type ThemeMode = 'dark' | 'light';
 
 const VIDEO_REVIEW_PARAMS = ['videoId', 'videoTitle', 'anchorTimeMs'];
@@ -56,6 +59,15 @@ const PositionReviewWorkspace = memo(
     }))
   )
 );
+const PatternScannerWorkspace = memo(
+  lazy(() =>
+    import('@/features/scanner/PatternScannerWorkspace').then((module) => ({
+      default: module.PatternScannerWorkspace,
+    }))
+  )
+);
+
+const StrategyReview = lazy(() => import('@/features/strategy/StrategyReview'));
 
 const WORKSPACE_LOADING_LABEL: Record<WorkspaceTab, string> = {
   learning: '正在读取视频清单数据...',
@@ -63,6 +75,8 @@ const WORKSPACE_LOADING_LABEL: Record<WorkspaceTab, string> = {
   cfd: '正在打开全球市场...',
   bitlang: '正在读取 bit浪浪交割单...',
   positions: '正在读取仓位复盘...',
+  scanner: '正在打开形态雷达...',
+  strategy: '正在打开策略复盘...',
 };
 
 function WorkspaceLoadingFallback({ label }: { label: string }) {
@@ -80,9 +94,17 @@ function writeWorkspaceUrl(
   tradeSetupSearch = ''
 ) {
   const url = new URL(window.location.href);
+  const fragment = new URLSearchParams(url.hash.slice(1));
+  if (fragment.has('plan') || (tab !== 'positions' && fragment.has('positionId')) ||
+      (tab !== 'bitlang' && fragment.has('tradeId'))) url.hash = '';
   if (tab === 'learning') url.searchParams.delete('tab');
   else url.searchParams.set('tab', tab);
   url.searchParams.delete('view');
+  if (tab !== 'positions') {
+    url.searchParams.delete('venue');
+    url.searchParams.delete('positionId');
+  }
+  if (tab !== 'bitlang') url.searchParams.delete('tradeId');
   for (const key of [...VIDEO_REVIEW_PARAMS, ...TRADE_SETUP_PARAMS]) url.searchParams.delete(key);
   if (tab === 'review' && videoContext) {
     url.searchParams.set('videoId', videoContext.videoId);
@@ -92,7 +114,12 @@ function writeWorkspaceUrl(
   } else {
     const setupParams = new URLSearchParams(tradeSetupSearch);
     if (setupParams.get('tab') === tab) {
-      for (const [key, value] of setupParams) url.searchParams.set(key, value);
+      if (setupParams.has('plan')) {
+        setupParams.delete('tab');
+        url.hash = setupParams.toString();
+      } else {
+        for (const [key, value] of setupParams) url.searchParams.set(key, value);
+      }
     }
   }
   window.history.replaceState(null, '', url);
@@ -101,7 +128,9 @@ function writeWorkspaceUrl(
 function initialWorkspaceTab(): WorkspaceTab {
   const tab = new URLSearchParams(window.location.search).get('tab');
   if (tab === 'dashboard') return 'positions';
-  return tab === 'review' || tab === 'cfd' || tab === 'bitlang' || tab === 'positions' ? tab : 'learning';
+  return tab === 'review' || tab === 'cfd' || tab === 'bitlang' || tab === 'positions' || tab === 'scanner' || tab === 'strategy'
+    ? tab
+    : 'learning';
 }
 
 function initialVideoReviewContext(): VideoReviewContext | null {
@@ -124,7 +153,14 @@ function initialVideoReviewContext(): VideoReviewContext | null {
 }
 
 function initialTradeSetupSearch(): string {
-  return initialVideoReviewContext() ? '' : readTradeSetupSearch(new URLSearchParams(window.location.search));
+  if (initialVideoReviewContext()) return '';
+  const params = new URLSearchParams(window.location.search);
+  const fragment = new URLSearchParams(window.location.hash.slice(1));
+  if (fragment.has('plan')) {
+    fragment.set('tab', params.get('tab') ?? '');
+    return readTradeSetupSearch(fragment);
+  }
+  return readTradeSetupSearch(params);
 }
 
 function initialThemeMode(): ThemeMode {
@@ -258,6 +294,16 @@ export function AppShell() {
     writeWorkspaceUrl(tab, null);
   }, [activeTab]);
 
+  const changeTradeSetupLink = useCallback((change: TradeLinkChange) => {
+    const params = new URLSearchParams(tradeSetupSearch);
+    if (params.get('tab') !== activeTab) return;
+    const search = updateTradeLink(tradeSetupSearch, change);
+    setTradeSetupSearch(search);
+    writeWorkspaceUrl(activeTab, null, search);
+    // Keep the replay cursor when only changing the candle size.
+    if (!change.interval) setUrlRevision((revision) => revision + 1);
+  }, [activeTab, tradeSetupSearch]);
+
   const navigateToTab = useCallback(
     (tab: WorkspaceTab) => {
       navigateToWorkspace(tab, null);
@@ -275,6 +321,24 @@ export function AppShell() {
       anchorTimeMs,
     });
   }, [navigateToWorkspace]);
+
+  const handleOpenScannerInReview = useCallback((signal: ScannerSignal) => {
+    const params = new URLSearchParams({
+      tab: 'review',
+      symbol: signal.symbol,
+      interval: signal.timeframe,
+      t: String(Math.min(signal.signalTimeMs, Date.now())),
+      side: signal.direction,
+      swing: String(signal.keyLevel),
+      id: `${signal.patternLabel}-${signal.stageLabel}`,
+    });
+    const nextSearch = params.toString();
+    setTradeSetupSearch(nextSearch);
+    setVideoReviewContext(null);
+    setActiveTab('review');
+    setUrlRevision((revision) => revision + 1);
+    writeWorkspaceUrl('review', null, nextSearch);
+  }, []);
 
   return (
     <div className="app-shell">
@@ -341,6 +405,20 @@ export function AppShell() {
             <Tags size={14} />
             <span>仓位复盘</span>
           </button>
+          <button
+            type="button"
+            className={`app-nav-btn ${activeTab === 'scanner' ? 'active' : ''}`}
+            onClick={() => navigateToTab('scanner')}
+            title="Bybit Top 100 合约价格行为形态雷达 (1h / 4h / 1d)"
+          >
+            <Radar size={14} />
+            <span>形态雷达</span>
+          </button>
+          <button type="button" className={`app-nav-btn ${activeTab === 'strategy' ? 'active' : ''}`}
+            title="策略复盘 · Binance 现货" aria-label="策略复盘" onClick={() => navigateToTab('strategy')}>
+            <ChartCandlestick size={14} />
+            <span>策略复盘</span>
+          </button>
         </nav>
 
         <div className="app-header-actions">
@@ -357,7 +435,7 @@ export function AppShell() {
                 ? '后端通信异常'
                 : offlineMode
                 ? '离线缓存模式'
-                : activeTab === 'cfd' ? 'Gate CFD 在线服务' : 'Bybit 在线服务'}
+                : activeTab === 'strategy' ? 'Binance 现货' : activeTab === 'cfd' ? '全球市场在线服务' : 'Bybit 在线服务'}
             </span>
             <button
               type="button"
@@ -418,17 +496,26 @@ export function AppShell() {
               initialVideoContext={videoReviewContext}
               themeMode={themeMode}
               tradeSetup={activeTradeLink?.setup}
+              onChangeTradeSetup={changeTradeSetupLink}
               tradeSetupWarning={activeTradeLink?.warning}
               onClearTradeSetup={activeTradeLink ? clearTradeSetupLink : undefined}
             />
           ) : activeTab === 'cfd' ? (
             <ReviewSessionWorkspace key={`cfd:${urlRevision}`} market="cfd" themeMode={themeMode}
               tradeSetup={activeTradeLink?.setup} tradeSetupWarning={activeTradeLink?.warning}
+              onChangeTradeSetup={changeTradeSetupLink}
               onClearTradeSetup={activeTradeLink ? clearTradeSetupLink : undefined} />
           ) : activeTab === 'positions' ? (
-            <PositionReviewWorkspace themeMode={themeMode} />
+            <PositionReviewWorkspace key={urlRevision} themeMode={themeMode} />
+          ) : activeTab === 'strategy' ? (
+            <StrategyReview themeMode={themeMode} />
+          ) : activeTab === 'scanner' ? (
+            <PatternScannerWorkspace
+              themeMode={themeMode}
+              onOpenInReview={handleOpenScannerInReview}
+            />
           ) : (
-            <BitlangTradeWorkspace themeMode={themeMode} />
+            <BitlangTradeWorkspace key={urlRevision} themeMode={themeMode} />
           )}
         </Suspense>
       </main>
