@@ -19,6 +19,7 @@ import { readLocalUiState, storedBoolean, writeLocalUiState } from '@/ui/persist
 import { ShortcutHelpModal } from '@/ui/feedback/ShortcutHelpModal';
 import { SettingsModal } from '@/app/SettingsModal';
 import { TRADE_SETUP_PARAMS, parseTradeSetupLink, readTradeSetupSearch, updateTradeLink, type TradeLinkChange } from '@/features/review-workspace/trade-setup-link';
+import type { SimNavigationTarget } from '@/features/review-workspace/ReviewSessionWorkspace';
 import type { VideoItem } from '@/features/learning/learning-types';
 import type { VideoReviewContext } from '@/domain/review-context';
 import { parseVideoPublishedTimeMs } from '@/chart/chart-time';
@@ -194,6 +195,7 @@ export function AppShell() {
   const activeTradeLink = tradeLink.tab === activeTab && !videoReviewContext ? tradeLink : null;
   const [showShortcuts, setShowShortcuts] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
+  const [simNavTarget, setSimNavTarget] = useState<SimNavigationTarget | null>(null);
   const [showHeaderIntro, setShowHeaderIntro] = useState(true);
   const [pinnedHeader, setPinnedHeader] = useState<boolean>(() =>
     storedBoolean(readLocalUiState('tiabtc-shell-prefs').pinnedHeader, false)
@@ -338,6 +340,21 @@ export function AppShell() {
     setActiveTab('review');
     setUrlRevision((revision) => revision + 1);
     writeWorkspaceUrl('review', null, nextSearch);
+  }, []);
+
+  const handleNavigateSimTarget = useCallback(
+    (target: SimNavigationTarget) => {
+      const nextTab: WorkspaceTab = target.market === 'cfd' ? 'cfd' : 'review';
+      setSimNavTarget({ ...target, rev: Date.now() });
+      if (nextTab !== activeTab || videoReviewContext) {
+        navigateToWorkspace(nextTab, null);
+      }
+    },
+    [activeTab, videoReviewContext, navigateToWorkspace]
+  );
+
+  const handleConsumeSimNavTarget = useCallback(() => {
+    setSimNavTarget(null);
   }, []);
 
   return (
@@ -499,12 +516,23 @@ export function AppShell() {
               onChangeTradeSetup={changeTradeSetupLink}
               tradeSetupWarning={activeTradeLink?.warning}
               onClearTradeSetup={activeTradeLink ? clearTradeSetupLink : undefined}
+              simNavTarget={simNavTarget?.market === 'perpetual' ? simNavTarget : null}
+              onConsumeSimNavTarget={handleConsumeSimNavTarget}
+              onNavigateSimTarget={handleNavigateSimTarget}
             />
           ) : activeTab === 'cfd' ? (
-            <ReviewSessionWorkspace key={`cfd:${urlRevision}`} market="cfd" themeMode={themeMode}
-              tradeSetup={activeTradeLink?.setup} tradeSetupWarning={activeTradeLink?.warning}
+            <ReviewSessionWorkspace
+              key={`cfd:${urlRevision}`}
+              market="cfd"
+              themeMode={themeMode}
+              tradeSetup={activeTradeLink?.setup}
+              tradeSetupWarning={activeTradeLink?.warning}
               onChangeTradeSetup={changeTradeSetupLink}
-              onClearTradeSetup={activeTradeLink ? clearTradeSetupLink : undefined} />
+              onClearTradeSetup={activeTradeLink ? clearTradeSetupLink : undefined}
+              simNavTarget={simNavTarget?.market === 'cfd' ? simNavTarget : null}
+              onConsumeSimNavTarget={handleConsumeSimNavTarget}
+              onNavigateSimTarget={handleNavigateSimTarget}
+            />
           ) : activeTab === 'positions' ? (
             <PositionReviewWorkspace key={urlRevision} themeMode={themeMode} />
           ) : activeTab === 'strategy' ? (

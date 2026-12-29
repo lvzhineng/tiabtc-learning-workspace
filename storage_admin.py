@@ -12,6 +12,13 @@ from cryptography.fernet import Fernet, InvalidToken
 
 BACKUP_FORMAT_VERSION = 1
 
+SIM_ACCOUNT_TABLES = (
+    "sim_accounts",
+    "sim_positions",
+    "sim_orders",
+    "sim_equity_snapshots",
+)
+
 ASSET_TABLES = (
     "app_settings",
     "custom_symbols",
@@ -33,6 +40,8 @@ ASSET_TABLES = (
     "bitlang_trade_tag_map",
     "bitlang_trade_drawings",
     "paper_trades",
+    *SIM_ACCOUNT_TABLES,
+    "sim_saved_records",
 )
 
 CACHE_GROUPS = {
@@ -375,8 +384,38 @@ def restore_user_backup(
             restored_counts["bitlang_trade_tags"] = bt_cnt
             restored_counts["bitlang_trade_tag_map"] = btm_cnt
 
-        # 3. Remaining user asset tables
+        # The balance, positions, orders and equity history form a single ledger.
+        # Merging by row ID could combine a backup balance with unrelated trades.
+        if any(tables.get(table) for table in SIM_ACCOUNT_TABLES):
+            complete = True
+            for table in SIM_ACCOUNT_TABLES:
+                rows = tables.get(table)
+                if table not in existing or not isinstance(rows, list):
+                    complete = False
+                    break
+                required = set(_table_columns(connection, table))
+                owner = "id" if table == "sim_accounts" else "account_id"
+                if any(not isinstance(row, dict) or not required.issubset(row)
+                       or row[owner] != "default" for row in rows):
+                    complete = False
+                    break
+            if not complete or len(tables["sim_accounts"]) != 1 or not tables["sim_equity_snapshots"]:
+                warnings.append("备份中的模拟账户数据不完整，已跳过本轮账户恢复")
+            elif connection.execute(
+                """SELECT 1 FROM sim_positions UNION ALL SELECT 1 FROM sim_orders
+                   UNION ALL SELECT 1 FROM sim_equity_snapshots WHERE event_type != 'INIT'
+                   LIMIT 1"""
+            ).fetchone():
+                warnings.append("本机模拟账户已有交易或委托，已保留本轮账户并合并已保存的模拟记录")
+            else:
+                # An empty account may already have a locally generated INIT point.
+                connection.execute("DELETE FROM sim_equity_snapshots WHERE event_type = 'INIT' AND account_id = 'default'")
+                for table in SIM_ACCOUNT_TABLES:
+                    restored_counts[table] = _upsert_generic_rows(connection, table, tables[table])
+
+        # 3. Remaining user asset tables, including independent simulation archives.
         skip_tables = {
+            *SIM_ACCOUNT_TABLES,
             "app_settings",
             "position_tags",
             "position_tag_map",

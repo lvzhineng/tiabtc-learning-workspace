@@ -114,6 +114,10 @@ async function fixture(market = 'perpetual') {
       if (method === 'GET') return send({ drawings: clone(publicDrawings) });
       if (method === 'POST') { publicDrawings.push(raw(body)); return send(raw(body)); }
     }
+    if (url.pathname === '/api/sim-trading/state') return send({
+      account: { initialBalance: 10000, balance: 10000, feeMaker: 0.0002, feeTaker: 0.00055, defaultLeverage: 10 },
+      openPositions: [], pendingOrders: [], closedPositions: [], savedRecords: [], equityCurve: [],
+    });
     if (url.pathname.includes('paper-trades')) return send({ trades: [] });
     return send({});
   });

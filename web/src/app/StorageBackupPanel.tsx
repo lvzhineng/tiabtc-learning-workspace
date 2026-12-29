@@ -62,7 +62,7 @@ export function StorageBackupPanel() {
       anchor.click();
       anchor.remove();
       URL.revokeObjectURL(url);
-      toast.success('已导出用户资产备份包（含笔记、画图、标签、复盘档案、学习状态及只读 API 凭据）');
+      toast.success('已导出用户资产备份包（含笔记、画图、标签、复盘档案、模拟交易、学习状态及只读 API 凭据）');
     } catch (cause) {
       toast.error(cause instanceof Error ? cause.message : '导出备份失败');
     } finally {
@@ -86,7 +86,7 @@ export function StorageBackupPanel() {
     const confirmed = await confirmDialog({
       title: '合并恢复用户资产',
       message:
-        '将从所选备份包合并恢复笔记、画图、标签、复盘档案、仓位记录、学习状态及只读 API 凭据。同主键记录将以备份包为准更新，未包含的现有本地数据保持不变。是否继续？',
+        '将合并恢复笔记、画图、标签、复盘档案、模拟记录、仓位、学习状态及只读 API 凭据。同主键记录以备份为准，未包含的记录保持不变。本轮模拟账户仅在本机没有交易和委托时整体恢复。是否继续？',
       confirmText: '确认恢复',
       cancelText: '取消',
     });
@@ -157,7 +157,7 @@ export function StorageBackupPanel() {
       </div>
 
       <p className="settings-hint">
-        导出包仅打包笔记、画图、标签、复盘档案、学习进度、仓位与只读 API 凭据（不含百兆级可再生 K 线缓存），便于跨设备迁移。备份文件含只读 API 凭据，请勿公开分享。
+        导出包包含笔记、画图、标签、复盘档案、模拟交易、学习进度、仓位与只读 API 凭据，不含可再生的 K 线缓存。备份文件含只读 API 凭据，请勿公开分享。
       </p>
 
       <div className="settings-action-row">

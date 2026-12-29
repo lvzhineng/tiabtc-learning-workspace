@@ -21,6 +21,14 @@ export type ReviewArchiveSnapshot = {
   savingDrawings: boolean;
 };
 
+export type SimNavigationTarget = {
+  market: ReviewMarket;
+  symbol: string;
+  timeMs?: number | null;
+  inspectRecordId?: string | null;
+  rev?: number;
+};
+
 type PendingState = { id: string; state: ReviewSessionState; signature: string };
 type ArchiveError = {
   message: string;
@@ -30,6 +38,7 @@ type ArchiveError = {
 
 export function ReviewSessionWorkspace({
   initialVideoContext, themeMode = 'dark', market = 'perpetual', tradeSetup, tradeSetupWarning, onClearTradeSetup, onChangeTradeSetup,
+  simNavTarget, onConsumeSimNavTarget, onNavigateSimTarget,
 }: {
   initialVideoContext?: VideoReviewContext | null;
   themeMode?: 'dark' | 'light';
@@ -38,11 +47,14 @@ export function ReviewSessionWorkspace({
   tradeSetupWarning?: string | null;
   onClearTradeSetup?: () => void;
   onChangeTradeSetup?: (change: TradeLinkChange) => void;
+  simNavTarget?: SimNavigationTarget | null;
+  onConsumeSimNavTarget?: () => void;
+  onNavigateSimTarget?: (target: SimNavigationTarget) => void;
 }) {
   const storageKey = `tiabtc-review-session-${market}-v1`;
   const [initialId] = useState(() => {
     const id = readLocalUiState(storageKey).id;
-    return !initialVideoContext && !onClearTradeSetup && typeof id === 'string' && /^[a-zA-Z0-9_-]{1,100}$/.test(id) ? id : '';
+    return !initialVideoContext && !onClearTradeSetup && !simNavTarget && typeof id === 'string' && /^[a-zA-Z0-9_-]{1,100}$/.test(id) ? id : '';
   });
   const [session, setSession] = useState<ReviewSession | null>(null);
   const [restoring, setRestoring] = useState(Boolean(initialId));
@@ -287,5 +299,6 @@ export function ReviewSessionWorkspace({
     tradeSetup={tradeSetup} tradeSetupWarning={tradeSetupWarning} onClearTradeSetup={onClearTradeSetup}
     onChangeTradeSetup={onChangeTradeSetup}
     themeMode={themeMode} market={market} archiveControls={archiveControls}
-    onArchiveSnapshotChange={onSnapshotChange} onBeginArchive={beginArchive} archiveBusy={busy} />;
+    onArchiveSnapshotChange={onSnapshotChange} onBeginArchive={beginArchive} archiveBusy={busy}
+    simNavTarget={simNavTarget} onConsumeSimNavTarget={onConsumeSimNavTarget} onNavigateSimTarget={onNavigateSimTarget} />;
 }

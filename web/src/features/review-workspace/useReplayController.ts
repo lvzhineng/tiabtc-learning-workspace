@@ -30,6 +30,7 @@ import type { StoredFreeReplay } from './review-ui-state';
 import { useCandleWorkspaceData } from './useCandleWorkspaceData';
 import { useReplayPartialCandle } from './useReplayPartialCandle';
 import { usePreviousDayCandles } from './usePreviousDayCandles';
+import { toast } from '@/ui/feedback/toast';
 
 export interface UseReplayControllerParams {
   market: 'perpetual' | 'cfd';
@@ -60,6 +61,8 @@ export interface UseReplayControllerParams {
     visibleSpan?: number,
     replay?: StoredFreeReplay | null
   ) => void;
+  settlementFailedRef: MutableRefObject<boolean>;
+  minBackstepTimeMsRef?: MutableRefObject<number | null>;
 }
 
 export function useReplayController({
@@ -86,6 +89,8 @@ export function useReplayController({
   lastVisibleSpanRef,
   replayMemoryRef,
   scheduleStoredReviewLocation,
+  settlementFailedRef,
+  minBackstepTimeMsRef,
 }: UseReplayControllerParams) {
   const isCfd = market === 'cfd';
   const fullTrade = useMemo(() => tradeSetup?.mode === 'full' ? {
@@ -569,6 +574,7 @@ export function useReplayController({
 
   const handleNextBar = useCallback(() => {
     if (
+      settlementFailedRef.current ||
       replayState.status === 'idle' ||
       archiveBusy ||
       loading ||
@@ -649,6 +655,7 @@ export function useReplayController({
     prefetchFutureCandles,
     checkingGap,
     verifyReplayStep,
+    settlementFailedRef,
     archiveBusy,
     loading,
     daySession,
@@ -665,11 +672,21 @@ export function useReplayController({
     }
     const cursor = replayState.cursorTimeMs;
     const start = replayState.startTimeMs;
+    const effectiveMinBackstep = minBackstepTimeMsRef?.current;
+    if (effectiveMinBackstep != null && cursor <= effectiveMinBackstep) {
+      toast.info('当前位置已有模拟成交或挂单记录，无法继续向前步退');
+      return;
+    }
     setReplayState((prev) =>
       prev.status === 'idle' ? prev : { ...prev, status: 'paused' }
     );
     void previousReplayCursor().then((previous) => {
       if (previous === null) return;
+      const latestMinBackstep = minBackstepTimeMsRef?.current;
+      if (latestMinBackstep != null && previous < latestMinBackstep) {
+        toast.info('当前位置已有模拟成交或挂单记录，无法回退到模拟交易之前');
+        return;
+      }
       setReplayState((prev) =>
         prev.status === 'idle' ||
         prev.cursorTimeMs !== cursor ||
@@ -684,6 +701,7 @@ export function useReplayController({
     archiveBusy,
     setupEntryPending,
     checkingGap,
+    minBackstepTimeMsRef,
   ]);
 
   const handleTogglePlay = useCallback(() => {
@@ -888,6 +906,7 @@ export function useReplayController({
     chartFocusTimeMs,
     setChartFocusTimeMs,
     focusRevision,
+    setFocusRevision,
     setTimeframeSwitchAnchorTimeMs,
     archiveState,
     replayDataContextKey,

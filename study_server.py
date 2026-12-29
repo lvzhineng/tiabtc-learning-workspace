@@ -50,6 +50,7 @@ from pa_scanner_service import (
     ScanAlreadyRunningError,
     ensure_scanner_tables,
 )
+from sim_trading_store import SimTradingNotFoundError, SimTradingStore
 from workspace_schema import (
     WORKSPACE_TABLES_SQL,
     check_workspace_version,
@@ -65,7 +66,7 @@ SEED_DATABASE_FILE = ROOT / "data" / "tiabtc-review-seed.sqlite"
 HOST = "127.0.0.1"
 PORT = int(os.environ.get("TIA_API_PORT", "8765"))
 WEB_PORT = int(os.environ.get("TIA_WEB_PORT", "3000"))
-API_VERSION = 32
+API_VERSION = 33
 VALID_STATUSES = {"unlearned", "learning", "learned"}
 
 # Re-exported domain constants & shared state containers (kept as exact references for compatibility)
@@ -544,9 +545,21 @@ REVIEW_SESSIONS = ReviewSessionStore(
     read_database_factory=read_database,
 )
 
+SIM_TRADING = SimTradingStore(database, read_database, DATABASE_LOCK)
+
 
 def _review_session_path_parts(path):
     prefix = "/api/review-sessions/"
+    if not path.startswith(prefix):
+        return None
+    parts = [unquote(part) for part in path[len(prefix):].split("/")]
+    if not parts or any(not part or "/" in part for part in parts):
+        return None
+    return parts
+
+
+def _sim_trading_path_parts(path):
+    prefix = "/api/sim-trading/"
     if not path.startswith(prefix):
         return None
     parts = [unquote(part) for part in path[len(prefix):].split("/")]
@@ -1325,9 +1338,20 @@ class StudyHandler(BaseHTTPRequestHandler):
                         "genericVideoImport",
                         "reviewSessions",
                         "tradeCanvasDrawings",
+                        "simTrading",
                     ],
                 },
             )
+        if parsed.path == "/api/sim-trading/state":
+            return self.send_json(HTTPStatus.OK, SIM_TRADING.get_state())
+        sim_parts = _sim_trading_path_parts(parsed.path)
+        if sim_parts is not None and len(sim_parts) == 2 and sim_parts[0] == "records":
+            try:
+                return self.send_json(HTTPStatus.OK, SIM_TRADING.get_record(sim_parts[1]))
+            except SimTradingNotFoundError as error:
+                return self.send_json(HTTPStatus.NOT_FOUND, {"error": str(error)})
+            except ValueError as error:
+                return self.send_json(HTTPStatus.BAD_REQUEST, {"error": str(error)})
         if parsed.path == "/api/review-sessions":
             try:
                 market = query.get("market", [None])[0]
@@ -1600,6 +1624,30 @@ class StudyHandler(BaseHTTPRequestHandler):
         try:
             max_body_bytes = 32 * 1024 * 1024 if parsed.path == "/api/storage/restore" else 4 * 1024 * 1024
             payload = self.read_json_body(max_bytes=max_body_bytes)
+            if parsed.path == "/api/sim-trading/settings":
+                return self.send_json(HTTPStatus.OK, SIM_TRADING.update_settings(payload))
+            if parsed.path == "/api/sim-trading/orders":
+                return self.send_json(HTTPStatus.OK, SIM_TRADING.place_order(payload))
+            if parsed.path == "/api/sim-trading/settle":
+                return self.send_json(HTTPStatus.OK, SIM_TRADING.settle(payload))
+            if parsed.path == "/api/sim-trading/records":
+                return self.send_json(HTTPStatus.CREATED, SIM_TRADING.save_record(payload))
+            if parsed.path == "/api/sim-trading/reset":
+                return self.send_json(HTTPStatus.OK, SIM_TRADING.reset_account())
+            sim_parts = _sim_trading_path_parts(parsed.path)
+            if sim_parts is not None and len(sim_parts) == 3:
+                if sim_parts[0] == "orders" and sim_parts[2] == "cancel":
+                    return self.send_json(HTTPStatus.OK, SIM_TRADING.cancel_order(sim_parts[1]))
+                if sim_parts[0] == "positions" and sim_parts[2] == "modify":
+                    return self.send_json(
+                        HTTPStatus.OK,
+                        SIM_TRADING.modify_position(sim_parts[1], payload),
+                    )
+                if sim_parts[0] == "positions" and sim_parts[2] == "close":
+                    return self.send_json(
+                        HTTPStatus.OK,
+                        SIM_TRADING.close_position(sim_parts[1], payload),
+                    )
             if parsed.path == "/api/review-sessions":
                 return self.send_json(HTTPStatus.CREATED, REVIEW_SESSIONS.create_session(payload))
             review_session_parts = _review_session_path_parts(parsed.path)
@@ -1673,7 +1721,7 @@ class StudyHandler(BaseHTTPRequestHandler):
                 return self.send_json(HTTPStatus.ACCEPTED, state)
         except (SyncInProgressError, ScanAlreadyRunningError) as error:
             return self.send_json(HTTPStatus.CONFLICT, {"error": str(error)})
-        except ReviewSessionNotFoundError as error:
+        except (ReviewSessionNotFoundError, SimTradingNotFoundError) as error:
             return self.send_json(HTTPStatus.NOT_FOUND, {"error": str(error)})
         except (ValueError, TypeError, OverflowError, AttributeError, json.JSONDecodeError) as error:
             return self.send_json(HTTPStatus.BAD_REQUEST, {"error": str(error)})
@@ -1683,6 +1731,18 @@ class StudyHandler(BaseHTTPRequestHandler):
 
     def do_PUT(self):
         path = urlparse(self.path).path
+        sim_parts = _sim_trading_path_parts(path)
+        if sim_parts is not None and len(sim_parts) == 2 and sim_parts[0] == "records":
+            try:
+                payload = self.read_json_body()
+                return self.send_json(
+                    HTTPStatus.OK,
+                    SIM_TRADING.update_record(sim_parts[1], payload),
+                )
+            except SimTradingNotFoundError as error:
+                return self.send_json(HTTPStatus.NOT_FOUND, {"error": str(error)})
+            except (ValueError, TypeError, OverflowError, AttributeError, json.JSONDecodeError) as error:
+                return self.send_json(HTTPStatus.BAD_REQUEST, {"error": str(error)})
         review_session_parts = _review_session_path_parts(path)
         if review_session_parts is not None:
             try:
@@ -1775,6 +1835,9 @@ class StudyHandler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         try:
             query = parse_qs(parsed.query)
+            sim_parts = _sim_trading_path_parts(parsed.path)
+            if sim_parts is not None and len(sim_parts) == 2 and sim_parts[0] == "records":
+                return self.send_json(HTTPStatus.OK, SIM_TRADING.delete_record(sim_parts[1]))
             review_session_parts = _review_session_path_parts(parsed.path)
             if (
                 review_session_parts is not None
@@ -1810,7 +1873,7 @@ class StudyHandler(BaseHTTPRequestHandler):
             return self.send_json(HTTPStatus.OK, {"ok": True})
         except (ValueError, TypeError) as error:
             return self.send_json(HTTPStatus.BAD_REQUEST, {"error": str(error)})
-        except ReviewSessionNotFoundError as error:
+        except (ReviewSessionNotFoundError, SimTradingNotFoundError) as error:
             return self.send_json(HTTPStatus.NOT_FOUND, {"error": str(error)})
 
     def read_json_body(self, max_bytes=4 * 1024 * 1024):

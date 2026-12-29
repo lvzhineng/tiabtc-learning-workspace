@@ -1,10 +1,11 @@
 import { memo, useLayoutEffect } from 'react';
 import type { ReplayState } from './replay-state';
-import { formatChartTime } from '@/chart/chart-time';
+import { formatChartTickTime, formatChartTime } from '@/chart/chart-time';
 import type { ReviewTimeframe } from '@/domain/timeframe';
 import { XCircle } from 'lucide-react';
 
 interface FreeReplayPanelProps {
+  compact?: boolean;
   replayState: ReplayState;
   visibleCandleTimeMs?: number;
   activeTimeframe: ReviewTimeframe;
@@ -16,6 +17,7 @@ interface FreeReplayPanelProps {
 }
 
 export const FreeReplayPanel = memo(function FreeReplayPanel({
+  compact = false,
   replayState,
   visibleCandleTimeMs,
   activeTimeframe,
@@ -85,10 +87,15 @@ export const FreeReplayPanel = memo(function FreeReplayPanel({
         : replayState.daySession
           ? '美股单日复盘'
           : '自由复盘';
-  const cursorText =
+  const cursorTimeMs =
     visibleCandleTimeMs !== undefined
-      ? `当前 K 线: ${formatChartTime(visibleCandleTimeMs, activeTimeframe)}`
-      : `揭示至: ${formatChartTime(replayState.cursorTimeMs, activeTimeframe)}`;
+      ? visibleCandleTimeMs
+      : replayState.cursorTimeMs;
+  const fullCursorText =
+    visibleCandleTimeMs !== undefined
+      ? `当前 K 线: ${formatChartTime(cursorTimeMs, activeTimeframe)}`
+      : `揭示至: ${formatChartTime(cursorTimeMs, activeTimeframe)}`;
+  const compactCursorText = formatChartTickTime(cursorTimeMs, activeTimeframe);
   const statusToneClass =
     replayState.status === 'playing'
       ? ' is-playing'
@@ -102,11 +109,11 @@ export const FreeReplayPanel = memo(function FreeReplayPanel({
         className={`free-replay-status-pill${statusToneClass}`}
         role="status"
         aria-live="polite"
-        title={`${modeLabel} · ${cursorText}（←/→ 步进，空格播放/暂停）`}
+        title={`${modeLabel} · ${fullCursorText}（←/→ 步进，空格播放/暂停）`}
       >
         <span className="free-replay-status-dot" aria-hidden="true" />
         <span className="free-replay-mode">{modeLabel}</span>
-        <span className="free-replay-cursor">{cursorText}</span>
+        <span className="free-replay-cursor">{compact ? compactCursorText : fullCursorText}</span>
       </div>
       <button
         type="button"

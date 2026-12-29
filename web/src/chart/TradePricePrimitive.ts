@@ -1,6 +1,5 @@
 import type { FrameScale, OverlayRenderContext } from '@tradecanvas/chart';
 import type { SystemMarker } from './system-marker';
-import type { previousDayLevels } from './PreviousDayRangePrimitive';
 import { formatPrice } from './chart-price';
 
 export interface TradePricePoint {
@@ -12,9 +11,17 @@ export interface TradePricePoint {
 
 export type ReviewOverlay = (ctx: CanvasRenderingContext2D, scale: FrameScale, viewport: OverlayRenderContext['viewport']) => void;
 
+export interface ChartPriceLevel {
+  timestampMs: number;
+  price: number;
+  title: string;
+  color: string;
+  dashed?: boolean;
+}
+
 export interface ChartAnnotations {
   reviewOverlay?: ReviewOverlay;
-  levels: ReturnType<typeof previousDayLevels>;
+  levels: ChartPriceLevel[];
   points: TradePricePoint[];
   markers: Map<number, SystemMarker[]>;
   trajectory: { time: number; value: number }[] | null;
@@ -38,19 +45,21 @@ export function drawTradePrices(
   }
   ctx.font = '11px Arial, sans-serif';
   ctx.textAlign = 'right';
-  ctx.setLineDash([6, 4]);
   ctx.lineWidth = 1;
   for (const level of levels) {
-    const x = scale.timeToX(level.timestampMs);
+    const rawX = scale.timeToX(level.timestampMs);
     const y = scale.priceToY(level.price);
-    if (x > right || y < top || y > top + height) continue;
+    if ((Number.isFinite(rawX) && rawX > right) || !Number.isFinite(y) || y < top || y > top + height) continue;
+    const startX = Number.isFinite(rawX) ? Math.max(left, rawX) : left;
+    ctx.setLineDash(level.dashed === false ? [] : [6, 4]);
     ctx.strokeStyle = ctx.fillStyle = level.color;
     ctx.beginPath();
-    ctx.moveTo(Math.max(left, x), y);
+    ctx.moveTo(startX, y);
     ctx.lineTo(right, y);
     ctx.stroke();
-    ctx.fillText(level.title + ' ' + formatPrice(level.price), right - 8, Math.max(12, y - 5));
+    ctx.fillText(level.title + ' ' + formatPrice(level.price), right - 8, Math.max(top + 12, y - 5));
   }
+  ctx.setLineDash([6, 4]);
   if (trajectory && trajectory.length > 1) {
     ctx.strokeStyle = '#3b82f6';
     ctx.lineWidth = 2;

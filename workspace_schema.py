@@ -15,6 +15,111 @@ CREATE INDEX IF NOT EXISTS idx_review_sessions_market_updated_at
     ON review_sessions (market, updated_at DESC);
 """
 
+SIM_TRADING_SCHEMA_SQL = """
+CREATE TABLE IF NOT EXISTS sim_accounts (
+    id TEXT PRIMARY KEY,
+    initial_balance REAL NOT NULL DEFAULT 10000.0,
+    balance REAL NOT NULL,
+    fee_maker REAL NOT NULL DEFAULT 0.0002,
+    fee_taker REAL NOT NULL DEFAULT 0.00055,
+    default_leverage REAL NOT NULL DEFAULT 10.0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS sim_positions (
+    id TEXT PRIMARY KEY,
+    account_id TEXT NOT NULL,
+    market TEXT NOT NULL CHECK(market IN ('perpetual','cfd')),
+    symbol TEXT NOT NULL,
+    side TEXT NOT NULL CHECK(side IN ('LONG','SHORT')),
+    status TEXT NOT NULL CHECK(status IN ('OPEN','CLOSED','LIQUIDATED')),
+    leverage REAL NOT NULL,
+    margin REAL NOT NULL,
+    initial_margin REAL NOT NULL,
+    quantity REAL NOT NULL,
+    initial_quantity REAL NOT NULL,
+    entry_price REAL NOT NULL,
+    exit_price REAL,
+    tp_price REAL,
+    sl_price REAL,
+    liq_price REAL NOT NULL,
+    open_fee REAL NOT NULL DEFAULT 0.0,
+    close_fee REAL NOT NULL DEFAULT 0.0,
+    realized_pnl REAL NOT NULL DEFAULT 0.0,
+    risk_amount REAL,
+    close_reason TEXT,
+    note TEXT NOT NULL DEFAULT '',
+    opened_at_ms INTEGER NOT NULL,
+    closed_at_ms INTEGER,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_sim_positions_account_status_opened
+    ON sim_positions (account_id, status, opened_at_ms DESC);
+CREATE TABLE IF NOT EXISTS sim_orders (
+    id TEXT PRIMARY KEY,
+    account_id TEXT NOT NULL,
+    market TEXT NOT NULL CHECK(market IN ('perpetual','cfd')),
+    symbol TEXT NOT NULL,
+    side TEXT NOT NULL CHECK(side IN ('LONG','SHORT')),
+    order_type TEXT NOT NULL DEFAULT 'LIMIT',
+    status TEXT NOT NULL CHECK(status IN ('PENDING','FILLED','CANCELLED')),
+    limit_price REAL NOT NULL,
+    leverage REAL NOT NULL,
+    margin REAL NOT NULL,
+    quantity REAL NOT NULL,
+    tp_price REAL,
+    sl_price REAL,
+    risk_amount REAL,
+    created_at_ms INTEGER NOT NULL,
+    filled_at_ms INTEGER,
+    cancelled_at_ms INTEGER,
+    position_id TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_sim_orders_account_status_created
+    ON sim_orders (account_id, status, created_at_ms DESC);
+CREATE TABLE IF NOT EXISTS sim_equity_snapshots (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    account_id TEXT NOT NULL,
+    time_ms INTEGER NOT NULL,
+    balance REAL NOT NULL,
+    equity REAL NOT NULL,
+    event_type TEXT NOT NULL,
+    ref_id TEXT,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_sim_equity_snapshots_account_id
+    ON sim_equity_snapshots (account_id, id);
+CREATE TABLE IF NOT EXISTS sim_saved_records (
+    id TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    summary_note TEXT NOT NULL DEFAULT '',
+    save_mode TEXT NOT NULL CHECK(save_mode IN ('archive_reset','snapshot')),
+    markets_json TEXT NOT NULL,
+    symbols_json TEXT NOT NULL,
+    initial_balance REAL NOT NULL,
+    final_equity REAL NOT NULL,
+    realized_pnl REAL NOT NULL,
+    return_pct REAL NOT NULL,
+    total_fees REAL NOT NULL,
+    trade_count INTEGER NOT NULL,
+    win_count INTEGER NOT NULL,
+    loss_count INTEGER NOT NULL,
+    win_rate_pct REAL NOT NULL,
+    profit_factor REAL,
+    max_drawdown_pct REAL NOT NULL,
+    context_json TEXT,
+    trades_json TEXT NOT NULL,
+    equity_curve_json TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_sim_saved_records_created_at
+    ON sim_saved_records (created_at DESC);
+"""
+
 WORKSPACE_TABLES_SQL = """
 CREATE TABLE IF NOT EXISTS app_settings (
     key TEXT PRIMARY KEY,
@@ -276,7 +381,7 @@ CREATE INDEX IF NOT EXISTS idx_bitlang_trade_drawings_scope
     ON bitlang_trade_drawings (trade_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_exchange_positions_entry
     ON exchange_positions (entry_time_ms DESC);
-""" + REVIEW_SESSIONS_SCHEMA_SQL
+""" + REVIEW_SESSIONS_SCHEMA_SQL + SIM_TRADING_SCHEMA_SQL
 
 WORKSPACE_SCHEMA_VERSION = 3
 

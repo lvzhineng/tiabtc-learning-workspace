@@ -17,7 +17,7 @@ import { TradePlanOverlay, type ChartEntryMarker, type ChartExitMarker } from '@
 import { CandleCountdownOverlay } from '@/chart/CandleCountdownOverlay';
 import { candlePriceFormat } from './chart-price';
 import { lowerBoundCandle, preserveCandleViewport } from './candle-retention';
-import type { TradePricePoint, ReviewOverlay } from './TradePricePrimitive';
+import type { ChartPriceLevel, TradePricePoint, ReviewOverlay } from './TradePricePrimitive';
 import { createPortal } from 'react-dom';
 import { useNativeDrawings } from './native-drawings';
 import type { DrawingWorkspace } from '@/features/review-workspace/useDrawingWorkspace';
@@ -46,6 +46,9 @@ interface ChartCanvasProps {
   systemMarkers?: SystemMarker[];
   reviewOverlay?: ReviewOverlay;
   tradePricePoints?: TradePricePoint[];
+  simLevels?: ChartPriceLevel[];
+  simMarkers?: SystemMarker[];
+  simPricePoints?: TradePricePoint[];
   onCrosshairMove?: (candle: Candlestick | null) => void;
   onDoubleClickTime?: (timestampMs: number) => void;
   onViewportAnchorChange?: (
@@ -165,6 +168,9 @@ export const ChartCanvas = memo(function ChartCanvas({
   systemMarkers,
   reviewOverlay,
   tradePricePoints,
+  simLevels,
+  simMarkers,
+  simPricePoints,
   onCrosshairMove,
   onDoubleClickTime,
   onViewportAnchorChange,
@@ -756,11 +762,39 @@ export const ChartCanvas = memo(function ChartCanvas({
       group.push(marker);
       markers.set(marker.time, group);
     }
+    for (const marker of simMarkers ?? []) {
+      const group = markers.get(marker.time) ?? [];
+      group.push(marker);
+      markers.set(marker.time, group);
+    }
+    const basePoints = tradePricePoints ?? [];
+    const extraPoints = simPricePoints ?? [];
+    const points =
+      extraPoints.length === 0
+        ? basePoints
+        : basePoints.length === 0
+          ? [...extraPoints].sort((a, b) => a.time - b.time)
+          : [...basePoints, ...extraPoints].sort((a, b) => a.time - b.time);
+    const baseLevels = previousDayLevels(previousDayCandles ?? []);
+    const levels = simLevels?.length ? [...baseLevels, ...simLevels] : baseLevels;
     chartRef.current?.setAnnotations({
-      markers, points: tradePricePoints ?? [], trajectory: trajectoryPoints,
-      levels: previousDayLevels(previousDayCandles ?? []), reviewOverlay,
+      markers,
+      points,
+      trajectory: trajectoryPoints,
+      levels,
+      reviewOverlay,
     });
-  }, [chartReady, systemMarkers, tradePricePoints, trajectoryPoints, previousDayCandles, reviewOverlay]);
+  }, [
+    chartReady,
+    systemMarkers,
+    simMarkers,
+    tradePricePoints,
+    simPricePoints,
+    trajectoryPoints,
+    previousDayCandles,
+    simLevels,
+    reviewOverlay,
+  ]);
 
   useEffect(() => {
     chartRef.current?.setSessionBands(

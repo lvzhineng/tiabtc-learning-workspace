@@ -1,0 +1,751 @@
+import type { Candlestick } from '@/domain/candle';
+import type { ReviewTimeframe } from '@/domain/timeframe';
+import { timeframeMs } from '@/chart/chart-time';
+import { candlePricePrecision } from '@/chart/chart-price';
+import { buildTradeMarkers, type TradeMarkerEvent } from '@/chart/system-marker';
+import type {
+  SimAccountMetrics,
+  SimChartLevel,
+  SimChartOverlay,
+  SimCloseReason,
+  SimClosedStats,
+  SimEquityPoint,
+  SimMarket,
+  SimOrder,
+  SimOrderPreview,
+  SimOrderPreviewInput,
+  SimPosition,
+  SimRiskSizingInput,
+  SimRiskSizingResult,
+  SimSide,
+  SimStateResponse,
+} from './sim-types';
+
+export const DEFAULT_MMR = 0.005;
+
+export function simMarkKey(market: SimMarket, symbol: string): string {
+  return `${market}:${symbol}`;
+}
+
+export function computeIsolatedLiqPrice(
+  side: SimSide,
+  entryPrice: number,
+  leverage: number,
+  mmr = DEFAULT_MMR
+): number {
+  if (
+    !Number.isFinite(entryPrice) ||
+    entryPrice <= 0 ||
+    !Number.isFinite(leverage) ||
+    leverage <= 0 ||
+    !Number.isFinite(mmr) ||
+    mmr < 0
+  ) {
+    return 0;
+  }
+  if (side === 'LONG') {
+    return entryPrice * Math.max(0.0001, 1 - 1 / leverage + mmr);
+  }
+  return entryPrice * Math.max(0.0001, 1 + 1 / leverage - mmr);
+}
+
+export function computeUnrealizedPnl(
+  position: Pick<SimPosition, 'side' | 'entryPrice' | 'quantity'>,
+  markPrice: number
+): number {
+  if (
+    !Number.isFinite(markPrice) ||
+    !Number.isFinite(position.entryPrice) ||
+    !Number.isFinite(position.quantity) ||
+    position.quantity <= 0
+  ) {
+    return 0;
+  }
+  return position.side === 'LONG'
+    ? (markPrice - position.entryPrice) * position.quantity
+    : (position.entryPrice - markPrice) * position.quantity;
+}
+
+export function computePositionRoePct(
+  position: Pick<SimPosition, 'side' | 'entryPrice' | 'quantity' | 'margin'>,
+  markPrice: number
+): number {
+  if (!Number.isFinite(position.margin) || position.margin <= 0) {
+    return 0;
+  }
+  return (computeUnrealizedPnl(position, markPrice) / position.margin) * 100;
+}
+
+export function computePositionRMultiple(
+  position: Pick<
+    SimPosition,
+    | 'side'
+    | 'status'
+    | 'entryPrice'
+    | 'exitPrice'
+    | 'slPrice'
+    | 'quantity'
+    | 'initialQuantity'
+    | 'riskAmount'
+    | 'realizedPnl'
+  >,
+  markPrice?: number
+): number | null {
+  const hasPartialClose =
+    position.initialQuantity > 0 &&
+    position.quantity < position.initialQuantity - 1e-12;
+
+  let risk = 0;
+  if (
+    position.riskAmount != null &&
+    Number.isFinite(position.riskAmount) &&
+    position.riskAmount > 0
+  ) {
+    risk = position.riskAmount;
+  } else if (
+    position.slPrice != null &&
+    Number.isFinite(position.slPrice) &&
+    Number.isFinite(position.entryPrice)
+  ) {
+    const qty =
+      position.status === 'OPEN' && !hasPartialClose
+        ? position.quantity
+        : position.initialQuantity > 0
+          ? position.initialQuantity
+          : position.quantity;
+    if (Number.isFinite(qty) && qty > 0) {
+      risk = Math.abs(position.entryPrice - position.slPrice) * qty;
+    }
+  }
+  if (!Number.isFinite(risk) || risk <= 0) return null;
+
+  if (position.status === 'OPEN') {
+    if (markPrice == null || !Number.isFinite(markPrice)) return null;
+    const unrealized = computeUnrealizedPnl(position, markPrice);
+    const pnl = hasPartialClose ? unrealized + position.realizedPnl : unrealized;
+    return pnl / risk;
+  }
+
+  if (Number.isFinite(position.realizedPnl)) {
+    return position.realizedPnl / risk;
+  }
+  const refPrice = markPrice ?? position.exitPrice;
+  if (refPrice == null || !Number.isFinite(refPrice)) return null;
+  const qty =
+    position.initialQuantity > 0 ? position.initialQuantity : position.quantity;
+  const fallbackPnl = computeUnrealizedPnl(
+    { side: position.side, entryPrice: position.entryPrice, quantity: qty },
+    refPrice
+  );
+  return fallbackPnl / risk;
+}
+
+export function computeSizingFromRisk({
+  riskAmount,
+  entryPrice,
+  slPrice,
+  leverage,
+  openFeeRate = 0,
+  closeFeeRate = 0,
+}: SimRiskSizingInput): SimRiskSizingResult {
+  if (
+    !Number.isFinite(riskAmount) ||
+    riskAmount <= 0 ||
+    !Number.isFinite(entryPrice) ||
+    entryPrice <= 0 ||
+    !Number.isFinite(slPrice) ||
+    slPrice <= 0 ||
+    !Number.isFinite(leverage) ||
+    leverage <= 0
+  ) {
+    return { quantity: 0, notional: 0, margin: 0 };
+  }
+  const stopDistance = Math.abs(entryPrice - slPrice);
+  if (stopDistance <= 0) {
+    return { quantity: 0, notional: 0, margin: 0 };
+  }
+  const quantity = riskAmount / (stopDistance + entryPrice * openFeeRate + slPrice * closeFeeRate);
+  const notional = quantity * entryPrice;
+  const margin = notional / leverage;
+  return { quantity, notional, margin };
+}
+
+function emptyOrderPreview(error: string): SimOrderPreview {
+  return {
+    notional: 0,
+    quantity: 0,
+    margin: 0,
+    openFee: 0,
+    liqPrice: 0,
+    rrRatio: null,
+    estimatedProfit: null,
+    estimatedLoss: null,
+    valid: false,
+    error,
+  };
+}
+
+export function computeOrderPreview({
+  side,
+  entryPrice,
+  leverage,
+  margin: rawMargin,
+  riskAmount,
+  slPrice,
+  tpPrice,
+  feeRate,
+  closeFeeRate,
+  availableBalance,
+}: SimOrderPreviewInput): SimOrderPreview {
+  if (!Number.isFinite(entryPrice) || entryPrice <= 0) {
+    return emptyOrderPreview('请输入有效的入场价格');
+  }
+  if (!Number.isFinite(leverage) || leverage <= 0) {
+    return emptyOrderPreview('请输入有效的杠杆倍数');
+  }
+
+  const hasSl = slPrice != null && Number.isFinite(slPrice);
+  const hasTp = tpPrice != null && Number.isFinite(tpPrice);
+  const useRiskSizing =
+    riskAmount != null && (rawMargin == null || !Number.isFinite(rawMargin));
+  const safeFeeRate = Number.isFinite(feeRate) && feeRate > 0 ? feeRate : 0;
+  // When the closing rate is supplied, both sizing and R use round-trip fees.
+  const openRate = closeFeeRate != null ? safeFeeRate : 0;
+  const closeRate = closeFeeRate ?? 0;
+
+  let margin = 0;
+  let notional = 0;
+  let quantity = 0;
+
+  if (useRiskSizing) {
+    if (!Number.isFinite(riskAmount) || riskAmount <= 0) {
+      return emptyOrderPreview('请输入有效的单笔风险金额');
+    }
+    if (!hasSl || slPrice <= 0) {
+      return emptyOrderPreview('以损定仓需要先设置止损价');
+    }
+    if (side === 'LONG' && slPrice >= entryPrice) {
+      return emptyOrderPreview('做多止损价必须低于入场价');
+    }
+    if (side === 'SHORT' && slPrice <= entryPrice) {
+      return emptyOrderPreview('做空止损价必须高于入场价');
+    }
+    const sized = computeSizingFromRisk({
+      riskAmount,
+      entryPrice,
+      slPrice,
+      leverage,
+      openFeeRate: openRate,
+      closeFeeRate: closeRate,
+    });
+    quantity = sized.quantity;
+    notional = sized.notional;
+    margin = sized.margin;
+  } else {
+    if (rawMargin == null || !Number.isFinite(rawMargin) || rawMargin <= 0) {
+      return emptyOrderPreview('请输入有效的保证金');
+    }
+    margin = rawMargin;
+    notional = margin * leverage;
+    quantity = notional / entryPrice;
+  }
+
+  const openFee = notional * safeFeeRate;
+  const liqPrice = computeIsolatedLiqPrice(side, entryPrice, leverage);
+
+  let error: string | undefined;
+
+  if (slPrice != null && (!Number.isFinite(slPrice) || slPrice <= 0)) {
+    error = '止损价必须大于 0';
+  } else if (tpPrice != null && (!Number.isFinite(tpPrice) || tpPrice <= 0)) {
+    error = '止盈价必须大于 0';
+  } else if (hasSl && side === 'LONG' && slPrice >= entryPrice) {
+    error = '做多止损价必须低于入场价';
+  } else if (hasSl && side === 'SHORT' && slPrice <= entryPrice) {
+    error = '做空止损价必须高于入场价';
+  } else if (hasSl && (side === 'LONG' ? slPrice <= liqPrice : slPrice >= liqPrice)) {
+    error = '止损价必须在强平前触发，请调整止损或降低杠杆';
+  } else if (hasTp && side === 'LONG' && tpPrice <= entryPrice) {
+    error = '做多止盈价必须高于入场价';
+  } else if (hasTp && side === 'SHORT' && tpPrice >= entryPrice) {
+    error = '做空止盈价必须低于入场价';
+  } else if (
+    hasTp &&
+    hasSl &&
+    ((side === 'LONG' && tpPrice <= slPrice) ||
+      (side === 'SHORT' && tpPrice >= slPrice))
+  ) {
+    error = side === 'LONG' ? '做多止盈价必须高于止损价' : '做空止盈价必须低于止损价';
+  }
+
+  let estimatedProfit: number | null = null;
+  if (hasTp && tpPrice > 0) {
+    const rawProfit =
+      side === 'LONG'
+        ? (tpPrice - entryPrice) * quantity
+        : (entryPrice - tpPrice) * quantity;
+    if (rawProfit > 0) {
+      estimatedProfit = rawProfit - quantity * (entryPrice * openRate + tpPrice * closeRate);
+      if (!error && estimatedProfit <= 0) error = '止盈收益不足以覆盖开平仓手续费';
+    }
+  }
+
+  let estimatedLoss: number | null = null;
+  if (hasSl && slPrice > 0) {
+    const rawLoss =
+      side === 'LONG'
+        ? (entryPrice - slPrice) * quantity
+        : (slPrice - entryPrice) * quantity;
+    if (rawLoss > 0) {
+      estimatedLoss = rawLoss + quantity * (entryPrice * openRate + slPrice * closeRate);
+    }
+  }
+
+  const rrRatio =
+    estimatedProfit != null && estimatedLoss != null && estimatedLoss > 0
+      ? estimatedProfit / estimatedLoss
+      : null;
+
+  if (
+    !error &&
+    availableBalance != null &&
+    Number.isFinite(availableBalance) &&
+    margin + openFee > availableBalance + 1e-8
+  ) {
+    error = '可用保证金不足';
+  }
+
+  return {
+    notional,
+    quantity,
+    margin,
+    openFee,
+    liqPrice,
+    rrRatio,
+    estimatedProfit,
+    estimatedLoss,
+    valid: !error,
+    ...(error ? { error } : {}),
+  };
+}
+
+export function computeClosedStats(
+  closedPositions: readonly SimPosition[],
+  initialBalance: number,
+  equityCurve: readonly SimEquityPoint[],
+  currentEquity?: number
+): SimClosedStats {
+  const tradeCount = closedPositions.length;
+  let winCount = 0;
+  let lossCount = 0;
+  let grossWin = 0;
+  let grossLoss = 0;
+  let totalFees = 0;
+  let realizedPnl = 0;
+
+  for (const pos of closedPositions) {
+    const pnl = Number.isFinite(pos.realizedPnl) ? pos.realizedPnl : 0;
+    realizedPnl += pnl;
+    totalFees +=
+      (Number.isFinite(pos.openFee) ? pos.openFee : 0) +
+      (Number.isFinite(pos.closeFee) ? pos.closeFee : 0);
+    if (pnl > 0) {
+      winCount += 1;
+      grossWin += pnl;
+    } else if (pnl < 0) {
+      lossCount += 1;
+      grossLoss += Math.abs(pnl);
+    }
+  }
+
+  const winRatePct = tradeCount > 0 ? (winCount / tradeCount) * 100 : 0;
+  const profitFactor =
+    grossLoss > 0 ? grossWin / grossLoss : null;
+  const avgWin = winCount > 0 ? grossWin / winCount : 0;
+  const avgLoss = lossCount > 0 ? grossLoss / lossCount : 0;
+
+  let peak =
+    Number.isFinite(initialBalance) && initialBalance > 0
+      ? initialBalance
+      : equityCurve[0]?.equity ?? 0;
+  let maxDrawdownAmount = 0;
+  let maxDrawdownPct = 0;
+
+  for (let i = 0; i <= equityCurve.length; i++) {
+    const value = i < equityCurve.length ? equityCurve[i].equity : currentEquity;
+    if (value == null || !Number.isFinite(value)) continue;
+    if (value > peak) {
+      peak = value;
+    }
+    const ddAmount = Math.max(0, peak - value);
+    const ddPct = peak > 0 ? (ddAmount / peak) * 100 : 0;
+    if (ddAmount > maxDrawdownAmount) {
+      maxDrawdownAmount = ddAmount;
+    }
+    if (ddPct > maxDrawdownPct) {
+      maxDrawdownPct = ddPct;
+    }
+  }
+
+  return {
+    tradeCount,
+    winCount,
+    lossCount,
+    winRatePct,
+    profitFactor,
+    avgWin,
+    avgLoss,
+    totalFees,
+    realizedPnl,
+    maxDrawdownPct,
+    maxDrawdownAmount,
+  };
+}
+
+export function computeAccountMetrics(
+  state: SimStateResponse,
+  markPricesByKey: Readonly<Record<string, number>>
+): SimAccountMetrics {
+  let usedMargin = 0;
+  let unrealizedPnl = 0;
+  let openFees = 0;
+  const unpricedSymbols = new Set<string>();
+
+  for (const pos of state.openPositions) {
+    usedMargin += Number.isFinite(pos.margin) ? pos.margin : 0;
+    openFees +=
+      (Number.isFinite(pos.openFee) ? pos.openFee : 0) +
+      (Number.isFinite(pos.closeFee) ? pos.closeFee : 0);
+    const key = simMarkKey(pos.market, pos.symbol);
+    const candidate = markPricesByKey[key];
+    if (Number.isFinite(candidate) && candidate > 0) {
+      unrealizedPnl += computeUnrealizedPnl(pos, candidate);
+    } else {
+      unpricedSymbols.add(pos.symbol);
+    }
+  }
+
+  let pendingMargin = 0;
+  let pendingFeeReserve = 0;
+  const feeMaker =
+    Number.isFinite(state.account.feeMaker) && state.account.feeMaker > 0
+      ? state.account.feeMaker
+      : 0;
+  for (const ord of state.pendingOrders) {
+    const margin = Number.isFinite(ord.margin) ? ord.margin : 0;
+    const leverage =
+      Number.isFinite(ord.leverage) && ord.leverage > 0 ? ord.leverage : 0;
+    pendingMargin += margin;
+    pendingFeeReserve += margin * leverage * feeMaker;
+  }
+
+  const availableBalance = Math.max(
+    0,
+    state.account.balance - usedMargin - pendingMargin - pendingFeeReserve
+  );
+  const equity = state.account.balance + unrealizedPnl;
+  const totalPnl = equity - state.account.initialBalance;
+  const returnPct =
+    state.account.initialBalance > 0
+      ? (totalPnl / state.account.initialBalance) * 100
+      : 0;
+
+  const closedStats = computeClosedStats(
+    state.closedPositions,
+    state.account.initialBalance,
+    state.equityCurve,
+    equity
+  );
+
+  return {
+    unpricedSymbols: [...unpricedSymbols],
+    usedMargin,
+    pendingMargin,
+    availableBalance,
+    unrealizedPnl,
+    equity,
+    totalPnl,
+    returnPct,
+    totalFees: closedStats.totalFees + openFees,
+    tradeCount: closedStats.tradeCount,
+    winCount: closedStats.winCount,
+    lossCount: closedStats.lossCount,
+    winRatePct: closedStats.winRatePct,
+    profitFactor: closedStats.profitFactor,
+    avgWin: closedStats.avgWin,
+    avgLoss: closedStats.avgLoss,
+    maxDrawdownPct: closedStats.maxDrawdownPct,
+    maxDrawdownAmount: closedStats.maxDrawdownAmount,
+  };
+}
+
+function closeReasonShortLabel(reason: SimCloseReason | null): string {
+  switch (reason) {
+    case 'TP':
+      return '止盈';
+    case 'SL':
+      return '止损';
+    case 'LIQUIDATION':
+      return '强平';
+    case 'TP_SL_CONFLICT_SL':
+      return '止损';
+    case 'ARCHIVE_CLOSE':
+      return '归档平';
+    case 'MANUAL':
+    default:
+      return '平仓';
+  }
+}
+
+function normalizeBarEventTimeMs(
+  timeMs: number,
+  candles: Candlestick[],
+  intervalMs: number
+): number {
+  if (!candles.length || !Number.isFinite(timeMs)) return timeMs;
+  let low = 0;
+  let high = candles.length;
+  while (low < high) {
+    const mid = (low + high) >>> 1;
+    if (candles[mid].timestampMs < timeMs) low = mid + 1;
+    else high = mid;
+  }
+  const prev = low > 0 ? candles[low - 1] : null;
+  if (prev && prev.timestampMs + intervalMs === timeMs) {
+    return prev.timestampMs;
+  }
+  return timeMs;
+}
+
+function resolveLevelAnchorMs(
+  timeMs: number,
+  candles: Candlestick[],
+  intervalMs: number
+): number | null {
+  if (!candles.length) return null;
+  const firstMs = candles[0].timestampMs;
+  const lastEndMs = candles[candles.length - 1].timestampMs + intervalMs;
+  if (timeMs > lastEndMs) return null;
+  if (timeMs <= firstMs) return firstMs;
+
+  const normalizedMs = normalizeBarEventTimeMs(timeMs, candles, intervalMs);
+  let low = 0;
+  let high = candles.length;
+  while (low < high) {
+    const mid = (low + high) >>> 1;
+    if (candles[mid].timestampMs <= normalizedMs) low = mid + 1;
+    else high = mid;
+  }
+  const candle = candles[low - 1];
+  return candle ? candle.timestampMs : firstMs;
+}
+
+export interface BuildSimChartOverlayParams {
+  market: SimMarket;
+  symbol: string;
+  candles: Candlestick[];
+  timeframe: ReviewTimeframe;
+  openPositions: readonly SimPosition[];
+  closedPositions: readonly SimPosition[];
+  pendingOrders: readonly SimOrder[];
+  currentCursorMs: number | null;
+  inspectTrades?: readonly SimPosition[] | null;
+  pricePrecision?: number;
+}
+
+export function buildSimChartOverlay({
+  market,
+  symbol,
+  candles,
+  timeframe,
+  openPositions,
+  closedPositions,
+  pendingOrders,
+  currentCursorMs,
+  inspectTrades,
+  pricePrecision,
+}: BuildSimChartOverlayParams): SimChartOverlay {
+  if (!candles.length) {
+    return { levels: [], markers: [], pricePoints: [] };
+  }
+
+  const intervalMs = timeframeMs(timeframe);
+  const lastEndMs = candles[candles.length - 1].timestampMs + intervalMs;
+  const precision =
+    pricePrecision !== undefined && Number.isInteger(pricePrecision)
+      ? pricePrecision
+      : candlePricePrecision(candles);
+  const isInspecting = inspectTrades != null && inspectTrades.length > 0;
+  const maxVisibleTimeMs =
+    currentCursorMs != null && Number.isFinite(currentCursorMs)
+      ? currentCursorMs
+      : Infinity;
+  const isVisibleLiveTime = (timeMs: number) =>
+    timeMs <= maxVisibleTimeMs && timeMs <= lastEndMs;
+
+  const levels: SimChartLevel[] = [];
+  const events: TradeMarkerEvent[] = [];
+  const selectedKeys = new Set<string>();
+
+  if (isInspecting) {
+    for (const trade of inspectTrades) {
+      if (trade.market !== market || trade.symbol !== symbol) continue;
+      const isLong = trade.side === 'LONG';
+      const openKey = `inspect-open-${trade.id}`;
+      selectedKeys.add(openKey);
+      events.push({
+        timeMs: normalizeBarEventTimeMs(trade.openedAtMs, candles, intervalMs),
+        price: trade.entryPrice,
+        label: isLong ? '开多' : '开空',
+        shortLabel: isLong ? '多' : '空',
+        side: isLong ? 'buy' : 'sell',
+        key: openKey,
+        color: isLong ? '#089981' : '#f23645',
+      });
+
+      if (trade.closedAtMs != null && trade.exitPrice != null) {
+        const closeKey = `inspect-close-${trade.id}`;
+        selectedKeys.add(closeKey);
+        const reasonLabel = closeReasonShortLabel(trade.closeReason);
+        events.push({
+          timeMs: normalizeBarEventTimeMs(trade.closedAtMs, candles, intervalMs),
+          price: trade.exitPrice,
+          label: reasonLabel,
+          shortLabel: reasonLabel,
+          side: isLong ? 'sell' : 'buy',
+          key: closeKey,
+          color:
+            trade.closeReason === 'LIQUIDATION'
+              ? '#f59e0b'
+              : trade.realizedPnl >= 0
+                ? '#089981'
+                : '#f23645',
+        });
+      }
+    }
+  } else {
+    for (const pos of openPositions) {
+      if (pos.market !== market || pos.symbol !== symbol) continue;
+      if (!isVisibleLiveTime(pos.openedAtMs)) continue;
+
+      const isLong = pos.side === 'LONG';
+      const anchorMs = resolveLevelAnchorMs(pos.openedAtMs, candles, intervalMs);
+      if (anchorMs != null) {
+        const sideLabel = isLong ? '多' : '空';
+        levels.push({
+          timestampMs: anchorMs,
+          price: pos.entryPrice,
+          title: `${sideLabel} ${pos.leverage}x 开仓`,
+          color: isLong ? '#089981' : '#f23645',
+          dashed: false,
+        });
+        if (pos.tpPrice != null && Number.isFinite(pos.tpPrice) && pos.tpPrice > 0) {
+          levels.push({
+            timestampMs: anchorMs,
+            price: pos.tpPrice,
+            title: '止盈 TP',
+            color: '#22c55e',
+            dashed: true,
+          });
+        }
+        if (pos.slPrice != null && Number.isFinite(pos.slPrice) && pos.slPrice > 0) {
+          levels.push({
+            timestampMs: anchorMs,
+            price: pos.slPrice,
+            title: '止损 SL',
+            color: '#ef4444',
+            dashed: true,
+          });
+        }
+        if (Number.isFinite(pos.liqPrice) && pos.liqPrice > 0) {
+          levels.push({
+            timestampMs: anchorMs,
+            price: pos.liqPrice,
+            title: '强平 Liq',
+            color: '#f59e0b',
+            dashed: true,
+          });
+        }
+      }
+
+      const openKey = `open-${pos.id}`;
+      selectedKeys.add(openKey);
+      events.push({
+        timeMs: normalizeBarEventTimeMs(pos.openedAtMs, candles, intervalMs),
+        price: pos.entryPrice,
+        label: isLong ? '开多' : '开空',
+        shortLabel: isLong ? '多' : '空',
+        side: isLong ? 'buy' : 'sell',
+        key: openKey,
+        color: isLong ? '#089981' : '#f23645',
+      });
+    }
+
+    for (const order of pendingOrders) {
+      if (order.market !== market || order.symbol !== symbol) continue;
+      if (!isVisibleLiveTime(order.createdAtMs)) continue;
+      const anchorMs = resolveLevelAnchorMs(order.createdAtMs, candles, intervalMs);
+      if (anchorMs != null) {
+        levels.push({
+          timestampMs: anchorMs,
+          price: order.limitPrice,
+          title: order.side === 'LONG' ? '限价做多' : '限价做空',
+          color: '#3b82f6',
+          dashed: true,
+        });
+      }
+    }
+
+    for (const pos of closedPositions) {
+      if (pos.market !== market || pos.symbol !== symbol) continue;
+      if (isVisibleLiveTime(pos.openedAtMs)) {
+        const isLong = pos.side === 'LONG';
+        events.push({
+          timeMs: normalizeBarEventTimeMs(pos.openedAtMs, candles, intervalMs),
+          price: pos.entryPrice,
+          label: isLong ? '开多' : '开空',
+          shortLabel: isLong ? '多' : '空',
+          side: isLong ? 'buy' : 'sell',
+          key: `closed-open-${pos.id}`,
+          color: isLong ? '#089981' : '#f23645',
+        });
+      }
+      if (
+        pos.closedAtMs != null &&
+        pos.exitPrice != null &&
+        isVisibleLiveTime(pos.closedAtMs)
+      ) {
+        const isLong = pos.side === 'LONG';
+        const reasonLabel = closeReasonShortLabel(pos.closeReason);
+        events.push({
+          timeMs: normalizeBarEventTimeMs(pos.closedAtMs, candles, intervalMs),
+          price: pos.exitPrice,
+          label: reasonLabel,
+          shortLabel: reasonLabel,
+          side: isLong ? 'sell' : 'buy',
+          key: `closed-exit-${pos.id}`,
+          color:
+            pos.closeReason === 'LIQUIDATION'
+              ? '#f59e0b'
+              : pos.realizedPnl >= 0
+                ? '#089981'
+                : '#f23645',
+        });
+      }
+    }
+  }
+
+  events.sort((a, b) => a.timeMs - b.timeMs);
+
+  const { markers, pricePoints } = buildTradeMarkers(
+    events,
+    selectedKeys,
+    false,
+    timeframe,
+    candles,
+    precision,
+    true
+  );
+
+  return { levels, markers, pricePoints };
+}

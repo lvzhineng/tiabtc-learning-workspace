@@ -1,4 +1,7 @@
 import { test, expect, type Page } from '@playwright/test';
+import { spawn } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { createInterface } from 'node:readline';
 import { readFile, writeFile } from 'node:fs/promises';
 import type { ReviewSession } from '../src/api/review-session-api';
 import type { PersistedDrawing } from '../src/domain/drawing';
@@ -54,6 +57,10 @@ async function mockApi(page: Page, requests: string[] = []) {
       if (request.method() === 'PUT') Object.assign(record, request.postDataJSON());
       response = record;
     }
+    else if (path === '/api/sim-trading/state') response = {
+      account: { id: 'default', initialBalance: 10000, balance: 10000, feeMaker: 0.0002, feeTaker: 0.00055, defaultLeverage: 10 },
+      openPositions: [], pendingOrders: [], closedPositions: [], savedRecords: [], equityCurve: [],
+    };
     else if (path === '/api/state') response = { records: {} };
     else if (path === '/api/videos/source') response = { url: '', total: 0 };
     else if (path === '/api/settings') response = { invites: { gate: '', bitget: '' } };
@@ -137,7 +144,7 @@ test('TradeCanvas replay starts with ArrowRight, isolates bookmarks and never re
   const chart = page.locator('[data-chart-engine="tradecanvas"] canvas').first();
   await expect(chart).toBeVisible();
   await expect(page.locator('.chart-readout-bar')).toContainText('Vol:');
-  await expect(page.getByRole('button', { name: /模拟交易/ })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: '模拟交易', exact: true })).toBeVisible();
   await page.keyboard.press('ArrowRight');
   await expect(page.getByText('自由复盘', { exact: true })).toBeVisible();
   await page.getByRole('button', { name: '指标', exact: true }).click();
@@ -160,13 +167,122 @@ test('TradeCanvas replay starts with ArrowRight, isolates bookmarks and never re
   await expect(page.getByRole('button', { name: '添加时间书签' })).toBeEnabled();
   await expect(page.getByLabel('回放时间书签').locator('option')).toHaveCount(1);
   await expect(rsi).toHaveCount(0);
-  await expect(page.getByRole('button', { name: /模拟交易/ })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: '模拟交易', exact: true })).toBeVisible();
   await expect(page.getByText('成交量', { exact: true })).toHaveCount(0);
   expect(requests).not.toContain('/api/paper-trades');
   await page.locator('.review-toolbar-more summary').click();
   await page.getByRole('application').hover();
   await page.keyboard.press('ArrowRight');
   await expect(page.getByText('自由复盘', { exact: true })).toBeVisible();
+});
+
+test('simulation settles once after retry, shares the account with CFD and archives in an isolated database', async ({ page }) => {
+  const python = process.platform === 'win32' ? '.venv/Scripts/python.exe' : '.venv/bin/python';
+  test.skip(!existsSync('../' + python), 'Requires the workspace Python environment');
+  // Only simulated trades reach the temporary Python server. Market data stays deterministic.
+  const server = spawn(python, ['-B', '-c', `
+from test_sim_trading import SimTradingHttpApiTests
+fixture = SimTradingHttpApiTests()
+try:
+    fixture.setUp()
+    print(fixture.port, flush=True)
+    input()
+finally:
+    fixture.doCleanups()
+`], { cwd: '..' });
+  try {
+    const lines = createInterface({ input: server.stdout });
+    const { value: port } = await lines[Symbol.asyncIterator]().next();
+    expect(port).toMatch(/^\d+$/);
+    await mockApi(page);
+    let attempts = 0;
+    await page.route('**/api/sim-trading/**', async (route) => {
+      const path = new URL(route.request().url()).pathname;
+      if (path.endsWith('/settle') && ++attempts === 1) {
+        return route.fulfill({ status: 409, json: { error: '模拟结算中断' } });
+      }
+      const response = await route.fetch({ url: `http://127.0.0.1:${port}${path}` });
+      await route.fulfill({ response });
+    });
+    await page.goto('/?tab=review');
+    await expect(page.locator('.chart-readout-bar')).toContainText('Vol:');
+    await page.keyboard.press('ArrowRight');
+    await page.locator('.sim-toolbar-toggle').click();
+    const panel = page.locator('.sim-panel');
+    const drawer = page.locator('.sim-drawer');
+    await panel.getByText('以损定仓', { exact: true }).click();
+    await panel.getByLabel('单笔风险金额').fill('50');
+    await panel.getByLabel('止损价格').fill('90');
+    await expect(panel.locator('.sim-submit-btn')).toBeDisabled();
+    await panel.getByLabel('止损价格').fill('100');
+    await expect(panel.locator('.sim-preview-card')).toContainText('-50.00');
+    await panel.getByText('按保证金', { exact: true }).click();
+    await panel.locator('.sim-submit-btn').click();
+    await expect(drawer.locator('tbody')).toContainText('BTCUSDT');
+    await drawer.getByRole('button', { name: '50%' }).click();
+    await expect(drawer.locator('tbody')).toContainText('250.00 U');
+    await page.keyboard.press('ArrowRight');
+    await expect(page.locator('.review-banner-error')).toContainText('模拟结算中断');
+    const failedAt = await page.locator('.free-replay-cursor').innerText();
+    await page.keyboard.press('ArrowRight');
+    await expect(page.locator('.free-replay-cursor')).toHaveText(failedAt);
+    await page.locator('.review-banner-error button').click();
+    await expect(drawer).toContainText('当前无持仓');
+    expect(attempts).toBe(2);
+    await drawer.getByText('本次历史').click();
+    await expect(drawer.locator('tbody')).toContainText('止损');
+    await page.locator('.app-header-reveal').hover({ force: true });
+    await page.getByRole('button', { name: '全球市场', exact: true }).click();
+    await expect(drawer.locator('tbody')).toContainText('BTCUSDT');
+    await expect(page.locator('.chart-readout-bar')).toContainText('XAUUSD');
+    await page.mouse.move(800, 450);
+    await page.keyboard.press('ArrowRight');
+    await panel.getByText('限价单', { exact: true }).click();
+    await panel.getByPlaceholder('输入限价').clear();
+    await expect(panel.getByPlaceholder('输入限价')).toHaveValue('');
+    await panel.getByPlaceholder('输入限价').fill('100');
+    await panel.locator('.sim-submit-btn').click();
+    await drawer.getByText('当前挂单').click();
+    await expect(drawer.locator('tbody')).toContainText('XAUUSD');
+    await page.keyboard.press('ArrowRight');
+    await drawer.getByText('当前持仓').click();
+    await expect(drawer.locator('tbody')).toContainText('XAUUSD');
+    await drawer.getByText('保存记录', { exact: true }).click();
+    await page.getByText('仅保存阶段快照，继续当前账户').click();
+    await page.getByRole('button', { name: '保存阶段快照' }).click();
+    await expect(drawer.locator('tbody')).toContainText('XAUUSD');
+    await drawer.getByText('保存记录', { exact: true }).click();
+    await page.getByRole('button', { name: '保存并重置账户' }).click();
+    await expect(drawer).toContainText('当前无持仓');
+    await page.reload();
+    await drawer.getByText('已保存记录').click();
+    await expect(drawer.locator('.sim-record-card')).toHaveCount(2);
+    await drawer.locator('.sim-record-card').filter({ hasText: '归档' }).click();
+    await expect(drawer.locator('tbody tr')).toHaveCount(2);
+    await expect(drawer.locator('tbody')).toContainText('归档平仓');
+    await expect(page.locator('.sim-toolbar-equity-badge')).toContainText('10,000 U');
+  } finally {
+    server.stdin.end('\n');
+  }
+});
+
+test('Exness Bid replay never settles Gate simulated trades', async ({ page }) => {
+  const paths: string[] = [];
+  await mockApi(page, paths);
+  await page.route('**/api/cfd/symbols', (route) => route.fulfill({ json: {
+    exnessConfigured: true, symbols: [{ symbol: 'XAUUSD', categoryId: 1, exnessSupported: true }],
+  } }));
+  await page.addInitScript(() => localStorage.setItem('tiabtc-cfd-ui-v1', JSON.stringify({ preferredSource: 'exness' })));
+  await page.goto('/?tab=cfd');
+  await expect(page.locator('.chart-readout-bar')).toContainText('XAUUSD');
+  await expect(page.locator('.sim-toolbar-toggle')).toBeDisabled();
+  await page.keyboard.press('ArrowRight');
+  await expect(page.locator('.free-replay-controls')).toBeVisible();
+  await page.keyboard.press('ArrowRight');
+  expect(paths.some((path) => path.startsWith('/api/sim-trading/'))).toBe(false);
+  await page.getByRole('button', { name: 'Gate CFD', exact: true }).click();
+  await expect(page.locator('.sim-toolbar-toggle')).toBeEnabled();
+  await expect.poll(() => paths.includes('/api/sim-trading/state')).toBe(true);
 });
 
 test('CFD replay verifies a gap before revealing a repaired bar or crossing a confirmed break', async ({ page }) => {
@@ -274,6 +390,7 @@ test('Gate CFD approval links pause at the entry bar, keep levels read-only and 
   const labels = page.locator('.chart-drawing-overlay text[pointer-events="none"]');
   const entryMarker = page.getByRole('img', { name: '做空入场 · 173.84' });
   await page.goto(entryLink);
+  await expect(page.locator('.sim-toolbar-toggle')).toHaveCount(0);
   await expect(page.getByRole('button', { name: '全球市场品种' })).toContainText('EURJPY');
   await expect(page.getByRole('button', { name: '5m', exact: true })).toHaveClass('active');
   await expect(controls).toContainText('当前 K 线: 2026-11-23 06:25');
@@ -340,6 +457,8 @@ test('Bybit approval opens an unregistered perpetual, reveals the entry bar and 
   });
   await page.goto(`/?tab=review&symbol=LTCUSDT&interval=15&t=${base}&side=long&entry=100.5&sl=99.4&tp=101.5`);
   await expect(page.getByRole('region', { name: '交易计划' })).toContainText('Bybit USDT 永续');
+  await expect(page.locator('.sim-toolbar-toggle')).toHaveCount(0);
+  expect(paths).not.toContain('/api/sim-trading/state');
   await expect(page.getByRole('img', { name: '做多入场 · 100.5' }).locator('circle')).toBeVisible();
   await expect(page.getByRole('button', { name: '15m', exact: true })).toHaveClass('active');
   const controls = page.locator('.free-replay-controls');

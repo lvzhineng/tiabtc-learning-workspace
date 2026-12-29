@@ -1,7 +1,7 @@
 import { TradingSessionControl } from '@/chart/TradingSessionControl';
 import { useEffect, useState, useCallback, useMemo, useRef, type ReactNode } from 'react';
 import type { ReviewSession, ReviewSessionState } from '@/api/review-session-api';
-import type { ReviewArchiveSnapshot } from './ReviewSessionWorkspace';
+import type { ReviewArchiveSnapshot, SimNavigationTarget } from './ReviewSessionWorkspace';
 import { tradeSetupDrawings, type TradeSetupLink, type TradeLinkChange } from './trade-setup-link';
 import { TradePlanBanner, TradePlanInput } from './TradePlanControls';
 import { serializeDrawing } from '@/features/drawings/drawing-engine';
@@ -27,6 +27,19 @@ import { useChartCapture } from './useChartCapture';
 import { ChartReadoutBar } from './ChartReadoutBar';
 import { PerpetualSymbolSearchDialog } from './PerpetualSymbolSearchDialog';
 import { DEFAULT_REVIEW_VISIBLE_SPAN } from './review-ui-state';
+import {
+  readLocalUiState,
+  storedBoolean,
+  storedInteger,
+  storedString,
+  writeLocalUiState,
+} from '@/ui/persistence/local-ui-state';
+import { useSimTrading } from '@/features/sim-trading/useSimTrading';
+import { buildSimChartOverlay } from '@/features/sim-trading/sim-math';
+import type { SimOrderType } from '@/features/sim-trading/sim-types';
+import { SimTradingPanel, type SimSizingMode } from '@/features/sim-trading/SimTradingPanel';
+import { SimTradingDrawer, type SimDrawerTab, type SimNavigateTarget } from '@/features/sim-trading/SimTradingDrawer';
+import { SimSaveRecordModal } from '@/features/sim-trading/SimSaveRecordModal';
 import { toast } from '@/ui/feedback/toast';
 import {
   AlertCircle,
@@ -36,8 +49,12 @@ import {
   RefreshCw,
   Search,
   Video,
+  Wallet,
 } from 'lucide-react';
 import '@/styles/review-workspace.css';
+import '@/styles/sim-trading.css';
+
+const SIM_UI_STORAGE_KEY = 'tiabtc-sim-trading-ui-v1';
 
 interface ChartWorkspaceProps {
   initialVideoContext?: VideoReviewContext | null;
@@ -52,6 +69,9 @@ interface ChartWorkspaceProps {
   onArchiveSnapshotChange?: (snapshot: ReviewArchiveSnapshot) => void;
   onBeginArchive?: (state: ReviewSessionState, copyCurrentDrawings?: boolean) => Promise<void>;
   archiveBusy?: boolean;
+  simNavTarget?: SimNavigationTarget | null;
+  onConsumeSimNavTarget?: () => void;
+  onNavigateSimTarget?: (target: SimNavigationTarget) => void;
 }
 
 export function ChartWorkspace({
@@ -67,9 +87,59 @@ export function ChartWorkspace({
   onArchiveSnapshotChange,
   onBeginArchive,
   archiveBusy = false,
+  simNavTarget = null,
+  onConsumeSimNavTarget,
+  onNavigateSimTarget,
 }: ChartWorkspaceProps) {
   const isCfd = market === 'cfd';
   const workspaceRootRef = useRef<HTMLDivElement | null>(null);
+  const minBackstepTimeMsRef = useRef<number | null>(null);
+  const settlementFailedRef = useRef(false);
+  const simNavSymbolRef = useRef<string | null>(null);
+
+  const [initialSimPrefs] = useState(() => {
+    const stored = readLocalUiState(SIM_UI_STORAGE_KEY);
+    return {
+      simOpen: storedBoolean(stored.simOpen, false),
+      rightPanelOpen: storedBoolean(stored.rightPanelOpen, true),
+      drawerOpen: storedBoolean(stored.drawerOpen, true),
+      drawerTab: storedString(stored.drawerTab, 'positions', [
+        'positions',
+        'orders',
+        'history',
+        'stats',
+        'records',
+      ]) as SimDrawerTab,
+      drawerHeight: storedInteger(stored.drawerHeight, 236, 170, 520),
+      leverage: storedInteger(stored.leverage, 10, 1, 50),
+      orderType: storedString(stored.orderType, 'MARKET', ['MARKET', 'LIMIT']) as SimOrderType,
+      sizingMode: storedString(stored.sizingMode, 'margin', ['margin', 'risk']) as SimSizingMode,
+    };
+  });
+  const [simOpen, setSimOpen] = useState(initialSimPrefs.simOpen);
+  const [rightPanelOpen, setRightPanelOpen] = useState(initialSimPrefs.rightPanelOpen);
+  const [drawerOpen, setDrawerOpen] = useState(initialSimPrefs.drawerOpen);
+  const [drawerTab, setDrawerTab] = useState<SimDrawerTab>(initialSimPrefs.drawerTab);
+  const [drawerHeight, setDrawerHeight] = useState(initialSimPrefs.drawerHeight);
+  const [simLeverage, setSimLeverage] = useState(initialSimPrefs.leverage);
+  const [simOrderType, setSimOrderType] = useState<SimOrderType>(initialSimPrefs.orderType);
+  const [simSizingMode, setSimSizingMode] = useState<SimSizingMode>(initialSimPrefs.sizingMode);
+  const [showSaveRecordModal, setShowSaveRecordModal] = useState(false);
+  const [overlayInspectedRecord, setOverlayInspectedRecord] = useState(true);
+
+  useEffect(() => {
+    writeLocalUiState(SIM_UI_STORAGE_KEY, {
+      simOpen,
+      rightPanelOpen,
+      drawerOpen,
+      drawerTab,
+      drawerHeight,
+      leverage: simLeverage,
+      orderType: simOrderType,
+      sizingMode: simSizingMode,
+    });
+  }, [simOpen, rightPanelOpen, drawerOpen, drawerTab, drawerHeight, simLeverage, simOrderType, simSizingMode]);
+
   useEffect(() => {
     workspaceRootRef.current?.toggleAttribute('inert', archiveBusy);
   }, [archiveBusy]);
@@ -113,6 +183,18 @@ export function ChartWorkspace({
   }, [effectiveCfdSource, tradeSetup, onChangeTradeSetup, setPreferredCfdSource]);
   const waitingForExnessCatalog = Boolean(isCfd && catalogLoading && !exnessConfigured);
 
+  // Existing CFD simulation rows identify Gate symbols, not an Exness account or quote feed.
+  const simEnabled = !tradeSetup && !waitingForExnessCatalog && effectiveCfdSource !== 'exness';
+  const simActive = simEnabled && simOpen;
+  const isSimPanelVisible = simActive && rightPanelOpen;
+  useEffect(() => {
+    if (!isSimPanelVisible) return;
+    document.body.setAttribute('data-sim-panel-open', 'true');
+    return () => {
+      document.body.removeAttribute('data-sim-panel-open');
+    };
+  }, [isSimPanelVisible]);
+
   const replay = useReplayController({
     market, activeSymbol, setActiveSymbol, activeTimeframe, setActiveTimeframe,
     initialSession, initialVideoContext, tradeSetup, onClearTradeSetup,
@@ -120,13 +202,13 @@ export function ChartWorkspace({
     waitingForSetupCatalog: waitingForSetupCatalog || waitingForExnessCatalog,
     restoredFocusTimeMs, archiveViewport, isLogScale, sessionBands,
     showWeekendBands, lastPositionTimeMsRef, lastVisibleSpanRef,
-    replayMemoryRef, scheduleStoredReviewLocation,
+    replayMemoryRef, scheduleStoredReviewLocation, minBackstepTimeMsRef, settlementFailedRef,
   });
   const {
     replayState, setReplayState, daySession, setupEntryPending,
     setupEntryMarker, setupEntryWarning, handleLocateSetupEntry,
     fullTrade, visibleExits, exitMarkers, setupRange, exitWarning,
-    chartFocusTimeMs, setChartFocusTimeMs, focusRevision,
+    chartFocusTimeMs, setChartFocusTimeMs, focusRevision, setFocusRevision,
     setTimeframeSwitchAnchorTimeMs, archiveState, replayDataContextKey,
     videoReplayContext, systemMarkers, candles, loading, isLoadingEarlier,
     isLoadingLater, offlineWarning, error, checkingGap, handleLoadEarlier,
@@ -286,7 +368,9 @@ export function ChartWorkspace({
   useEffect(() => {
     if (catalogLoading || !catalogTrusted || initialSession || symbols.includes(activeSymbol) || missingBatchSymbol) return;
     if (!isCfd) {
-      if (activeSymbol !== linkedPerpetualSymbol) setActiveSymbol(symbols[0]);
+      if (activeSymbol !== linkedPerpetualSymbol && activeSymbol !== simNavSymbolRef.current) {
+        setActiveSymbol(symbols[0]);
+      }
       return;
     }
     const fallback = cfdSymbols.find((item) => item.symbol === 'XAUUSD') ?? cfdSymbols[0];
@@ -384,6 +468,166 @@ export function ChartWorkspace({
     }
     return cfdPricePrecision ?? candlePricePrecision(visibleCandles);
   }, [visibleCandles, cfdPricePrecision, effectiveCfdSource]);
+
+  const sim = useSimTrading({
+    market,
+    symbol: activeSymbol,
+    timeframe: activeTimeframe,
+    visibleCandles: revealedCandles,
+    replayActive: replayState.status !== 'idle',
+    replayStartMs: replayState.status === 'idle' ? null : replayState.startTimeMs,
+    replayCursorMs: replayState.status === 'idle' ? null : replayState.cursorTimeMs,
+    enabled: simEnabled,
+    panelOpen: simActive,
+    pricePrecision: displayedPricePrecision,
+  });
+
+  minBackstepTimeMsRef.current = simEnabled && sim.busy && replayState.status !== 'idle'
+    ? replayState.cursorTimeMs : sim.minAllowedBackstepTimeMs;
+  settlementFailedRef.current = simEnabled && sim.settlementFailed;
+
+  useEffect(() => {
+    if (settlementFailedRef.current || showSaveRecordModal) {
+      setReplayState((prev) => prev.status === 'playing' ? { ...prev, status: 'paused' } : prev);
+    }
+  }, [simEnabled, sim.settlementFailed, showSaveRecordModal, setReplayState, replayState.status]);
+
+  const effectiveSimOverlay = useMemo(() => {
+    if (!simActive || !sim.state) {
+      return { levels: [], markers: [], pricePoints: [] };
+    }
+    if (sim.inspectedRecord && !overlayInspectedRecord) {
+      const symbolCandles = visibleCandles.filter((bar) => bar.symbol === activeSymbol);
+      return buildSimChartOverlay({
+        market,
+        symbol: activeSymbol,
+        candles: symbolCandles,
+        timeframe: activeTimeframe,
+        openPositions: sim.state.openPositions,
+        closedPositions: sim.state.closedPositions,
+        pendingOrders: sim.state.pendingOrders,
+        currentCursorMs: replayState.status === 'idle' ? null : replayState.cursorTimeMs,
+        inspectTrades: null,
+        pricePrecision: displayedPricePrecision,
+      });
+    }
+    return sim.overlay;
+  }, [
+    simActive,
+    sim.state,
+    sim.inspectedRecord,
+    sim.overlay,
+    overlayInspectedRecord,
+    market,
+    activeSymbol,
+    visibleCandles,
+    activeTimeframe,
+    replayState,
+    displayedPricePrecision,
+  ]);
+
+  const handleInspectSimRecord = useCallback(
+    async (recordId: string) => {
+      setOverlayInspectedRecord(true);
+      await sim.inspectRecord(recordId);
+    },
+    [sim.inspectRecord]
+  );
+
+  const applySimNavigationTarget = useCallback(
+    (target: SimNavigateTarget) => {
+      if (target.market !== market) {
+        onNavigateSimTarget?.(target);
+        return;
+      }
+      setSimOpen(true);
+      setDrawerOpen(true);
+      if (target.inspectRecordId) {
+        setDrawerTab('records');
+        void handleInspectSimRecord(target.inspectRecordId);
+      }
+      simNavSymbolRef.current = target.symbol;
+      const targetTime =
+        target.timeMs != null && Number.isFinite(target.timeMs) ? target.timeMs : null;
+      const needExitReplay =
+        replayState.status !== 'idle' &&
+        targetTime != null &&
+        targetTime > replayState.cursorTimeMs;
+
+      if (needExitReplay) {
+        replayMemoryRef.current = null;
+        setReplayState({ status: 'idle' });
+      }
+
+      if (target.symbol !== activeSymbol) {
+        if (targetTime != null) {
+          setTimeframeSwitchAnchorTimeMs(targetTime);
+          setChartFocusTimeMs(targetTime);
+          lastPositionTimeMsRef.current = targetTime;
+        }
+        setActiveSymbol(target.symbol);
+        setFocusRevision((rev) => rev + 1);
+        return;
+      }
+
+      if (targetTime != null) {
+        const outOfLoadedRange =
+          candles.length === 0 ||
+          targetTime < candles[0].timestampMs ||
+          targetTime > candles[candles.length - 1].timestampMs;
+        if (outOfLoadedRange && (replayState.status === 'idle' || needExitReplay)) {
+          setTimeframeSwitchAnchorTimeMs(targetTime);
+          setChartFocusTimeMs(targetTime);
+          lastPositionTimeMsRef.current = targetTime;
+          setFocusRevision((rev) => rev + 1);
+          if (!needExitReplay) {
+            handleRetryLoad();
+          }
+          return;
+        }
+        setChartFocusTimeMs(targetTime);
+        setFocusRevision((rev) => rev + 1);
+      }
+    },
+    [
+      market,
+      onNavigateSimTarget,
+      replayState,
+      activeSymbol,
+      candles,
+      replayMemoryRef,
+      setReplayState,
+      setTimeframeSwitchAnchorTimeMs,
+      setChartFocusTimeMs,
+      lastPositionTimeMsRef,
+      setActiveSymbol,
+      setFocusRevision,
+      handleRetryLoad,
+      handleInspectSimRecord,
+    ]
+  );
+
+  useEffect(() => {
+    if (!simNavTarget || simNavTarget.market !== market) return;
+    if (isCfd) setPreferredCfdSource('gate');
+    applySimNavigationTarget(simNavTarget);
+    onConsumeSimNavTarget?.();
+  }, [simNavTarget, market, isCfd, setPreferredCfdSource, applySimNavigationTarget, onConsumeSimNavTarget]);
+
+  const handleToggleSimToolbar = useCallback(() => {
+    if (!simOpen) {
+      setSimOpen(true);
+      setRightPanelOpen(true);
+    } else if (!rightPanelOpen) {
+      setRightPanelOpen(true);
+    } else {
+      setSimOpen(false);
+      if (sim.hasActiveExposure) {
+        toast.info('模拟面板已折叠，已有持仓/挂单仍会随回放自动撮合');
+      }
+    }
+  }, [simOpen, rightPanelOpen, sim.hasActiveExposure]);
+
   const readoutInfo: ReadoutInfo | null = useMemo(
     () => (displayCandle ? computeReadoutInfo(displayCandle, displayedPricePrecision) : null),
     [displayCandle, displayedPricePrecision]
@@ -487,6 +731,7 @@ export function ChartWorkspace({
         onStartDay={handleStartDayReplay}
       />
       <FreeReplayPanel
+        compact={isSimPanelVisible}
         replayState={replayState}
         visibleCandleTimeMs={tradeSetup ? revealedCandles.at(-1)?.timestampMs : undefined}
         activeTimeframe={activeTimeframe}
@@ -501,13 +746,57 @@ export function ChartWorkspace({
     activeSymbol, activeTimeframe, handleBeginRandomReplay, handleNextBar, handlePrevBar,
     handleStartDayReplay, handleStartReplay, handleStartReplayFromCurrentPosition,
     handleStopReplay, handleTogglePlay, loading, market, replayDataContextKey,
-    replayState, revealedCandles, tradeSetup,
+    replayState, revealedCandles, tradeSetup, isSimPanelVisible,
   ]);
 
   // Keep the element identity stable across hover / layout renders so the
   // memoized ChartCanvas can skip work while only the crosshair readout changes.
+  const simEquityRounded = sim.metrics ? Math.round(sim.metrics.equity) : null;
+  const simPnlSign = sim.metrics
+    ? sim.metrics.totalPnl > 0
+      ? 1
+      : sim.metrics.totalPnl < 0
+        ? -1
+        : 0
+    : 0;
+
   const chartToolbarActions = useMemo(() => (
     <>
+      {!tradeSetup && effectiveCfdSource === 'exness' && (
+        <button type="button" className="sim-toolbar-toggle" disabled
+          title="模拟交易使用 Gate CFD 报价，请先切换到 Gate CFD。Exness 回放不会撮合模拟仓位或挂单。">
+          <Wallet size={13} /> 模拟交易（仅 Gate）
+        </button>
+      )}
+      {simEnabled && (
+        <button
+          type="button"
+          className={`sim-toolbar-toggle${simActive ? ' is-active' : ''}`}
+          onClick={handleToggleSimToolbar}
+          aria-pressed={simActive}
+          title={
+            simActive
+              ? rightPanelOpen
+                ? '收起模拟交易工作台'
+                : '展开模拟交易下单面板'
+              : '开启 10,000 U 模拟交易（永续与全球市场共用账户）'
+          }
+        >
+          <Wallet size={13} />
+          <span className={simActive && simEquityRounded != null ? 'sim-toolbar-label' : undefined}>
+            模拟交易
+          </span>
+          {simActive && simEquityRounded != null && (
+            <span
+              className={`sim-toolbar-equity-badge${
+                simPnlSign > 0 ? ' is-pos' : simPnlSign < 0 ? ' is-neg' : ''
+              }`}
+            >
+              {simEquityRounded.toLocaleString('zh-CN')} U
+            </span>
+          )}
+        </button>
+      )}
       {archiveControls}
       <button
         type="button"
@@ -598,7 +887,8 @@ export function ChartWorkspace({
     copyingChart, daySession, exportChart, exportingChart, handleStartReplay,
     hasVisibleCandles, isCfd, isLogScale, loading, market, sessionBands,
     setIsLogScale, setSessionBands, setShowBarCount, setShowWeekendBands,
-    showBarCount, showWeekendBands,
+    showBarCount, showWeekendBands, simEnabled, simActive, rightPanelOpen, tradeSetup, effectiveCfdSource,
+    handleToggleSimToolbar, simEquityRounded, simPnlSign,
   ]);
 
   const chartReadoutOverlay = useMemo(
@@ -619,7 +909,7 @@ export function ChartWorkspace({
     <div
       ref={workspaceRootRef}
       aria-busy={archiveBusy}
-      className={`review-workspace${isCfd ? ' review-workspace-cfd' : ''}`}
+      className={`review-workspace${isCfd ? ' review-workspace-cfd' : ''}${isSimPanelVisible ? ' is-sim-panel-open' : ''}`}
     >
       {!isCfd && showSymbolSearch && (
         <PerpetualSymbolSearchDialog
@@ -669,82 +959,179 @@ export function ChartWorkspace({
         </div>
       )}
 
-      <div ref={chartAreaRef} className="review-chart-area">
-        {checkingGap && (
-          <div className="review-chart-loading-chip" role="status">
-            正在核验行情缺口…
-          </div>
-        )}
-        {missingBatchSymbol && <div className="review-chart-loading" role="status">
-          全球市场目录中没有 {activeSymbol}，请选择其他交易或检查品种代码。
-        </div>}
-        {!missingBatchSymbol && loading && candles.length === 0 && (
-          <div className="review-chart-loading">
-            <RefreshCw size={20} className="spin" color="var(--accent-blue)" />
-            <span>加载 K 线数据中...</span>
-          </div>
-        )}
-        {daySession && !loading && !error && revealedCandles.length === 0 && (
-          <div className="review-chart-loading-chip" role="status">
-            纽约 {daySession.date} 09:30 开盘 · 按右方向键或播放，揭示第一根已收盘 K 线
-          </div>
-        )}
-        {daySession && (previousDay.loading || previousDay.warning) && (
-          <div className="review-chart-loading-chip" role="status" style={{ top: 58 }}>
-            <span>{previousDay.warning || '正在加载前一交易日行情…'}</span>
-            {previousDay.warning && (
-              <button type="button" className="ui-btn" onClick={previousDay.retry}>
-                重试
-              </button>
+      {simEnabled && (sim.settlementFailed || (simActive && !sim.state && sim.error)) && (
+        <div className="review-banner-error" role="alert">
+          <AlertCircle size={14} />
+          <span>{sim.settlementFailed ? '模拟结算未完成' : '模拟账户加载失败'} · {sim.error}</span>
+          <button type="button" className="review-retry-btn" disabled={sim.loading}
+            onClick={() => sim.settlementFailed ? sim.retrySettlement() : void sim.refresh()}>
+            重试
+          </button>
+        </div>
+      )}
+      <div className="review-workspace-body">
+        <div className="review-main-column">
+          <div ref={chartAreaRef} className="review-chart-area">
+            {checkingGap && (
+              <div className="review-chart-loading-chip" role="status">
+                正在核验行情缺口…
+              </div>
             )}
-          </div>
-        )}
-        {!loading && (partialReplay.loading || partialReplay.warning) && (
-          <div className="review-chart-loading-chip" role="status">
-            {partialReplay.loading && <RefreshCw size={14} className="spin" />}
-            <span>{partialReplay.loading ? '正在还原未收盘 K 线...' : partialReplay.warning}</span>
-          </div>
-        )}
+            {missingBatchSymbol && <div className="review-chart-loading" role="status">
+              全球市场目录中没有 {activeSymbol}，请选择其他交易或检查品种代码。
+            </div>}
+            {!missingBatchSymbol && loading && candles.length === 0 && (
+              <div className="review-chart-loading">
+                <RefreshCw size={20} className="spin" color="var(--accent-blue)" />
+                <span>加载 K 线数据中...</span>
+              </div>
+            )}
+            {daySession && !loading && !error && revealedCandles.length === 0 && (
+              <div className="review-chart-loading-chip" role="status">
+                纽约 {daySession.date} 09:30 开盘 · 按右方向键或播放，揭示第一根已收盘 K 线
+              </div>
+            )}
+            {daySession && (previousDay.loading || previousDay.warning) && (
+              <div className="review-chart-loading-chip" role="status" style={{ top: 58 }}>
+                <span>{previousDay.warning || '正在加载前一交易日行情…'}</span>
+                {previousDay.warning && (
+                  <button type="button" className="ui-btn" onClick={previousDay.retry}>
+                    重试
+                  </button>
+                )}
+              </div>
+            )}
+            {!loading && (partialReplay.loading || partialReplay.warning) && (
+              <div className="review-chart-loading-chip" role="status">
+                {partialReplay.loading && <RefreshCw size={14} className="spin" />}
+                <span>{partialReplay.loading ? '正在还原未收盘 K 线...' : partialReplay.warning}</span>
+              </div>
+            )}
 
-        <ChartCanvas
-          key={drawingWorkspace.key}
-          toolbarStart={chartToolbarStart}
-          toolbarLeft={chartToolbarLeft}
-          toolbarActions={chartToolbarActions}
-          readoutOverlay={chartReadoutOverlay}
-          candles={visibleCandles}
-          pricePrecision={displayedPricePrecision}
-          candleCountdownMs={candleCountdownMs}
-          symbol={activeSymbol}
-          interval={activeTimeframe}
-          isLogScale={isLogScale}
-          themeMode={themeMode}
-          focusTimeMs={chartFocusTimeMs}
-          focusRangeMs={setupRange}
-          focusAnchorRatio={daySession ? 0.15 : tradeSetup ? 0.6 : undefined}
-          focusRevision={focusRevision}
-          indicatorScope={market}
-          previousDayCandles={daySession ? previousDay.candles : undefined}
-          barCountSession={showBarCount ? daySession : undefined}
-          fixedPriceRange={dayPriceRange}
-          initialVisibleSpan={initialLocation?.visibleSpan ?? DEFAULT_REVIEW_VISIBLE_SPAN}
-          systemMarkers={systemMarkers}
-          onCrosshairMove={setHoveredCandle}
-          onDoubleClickTime={handleDoubleClickTime}
-          onViewportAnchorChange={handleViewportAnchorChange}
-          onLoadEarlier={daySession ? undefined : handleLoadEarlier}
-          isLoadingEarlier={isLoadingEarlier}
-          onLoadLater={replayState.status === 'idle' ? handleLoadLater : undefined}
-          isLoadingLater={isLoadingLater}
-          drawingWorkspace={drawingWorkspace}
-          referenceDrawings={setupDrawings}
-          entryMarker={setupEntryMarker}
-          exitMarkers={exitMarkers}
-          showVolume={!isCfd}
-          sessionBands={chartSessionBands}
-          showWeekendBands={!daySession && showWeekendBands}
-        />
+            <ChartCanvas
+              key={drawingWorkspace.key}
+              toolbarStart={chartToolbarStart}
+              toolbarLeft={chartToolbarLeft}
+              toolbarActions={chartToolbarActions}
+              readoutOverlay={chartReadoutOverlay}
+              candles={visibleCandles}
+              pricePrecision={displayedPricePrecision}
+              candleCountdownMs={candleCountdownMs}
+              symbol={activeSymbol}
+              interval={activeTimeframe}
+              isLogScale={isLogScale}
+              themeMode={themeMode}
+              focusTimeMs={chartFocusTimeMs}
+              focusRangeMs={setupRange}
+              focusAnchorRatio={daySession ? 0.15 : tradeSetup ? 0.6 : undefined}
+              focusRevision={focusRevision}
+              indicatorScope={market}
+              previousDayCandles={daySession ? previousDay.candles : undefined}
+              barCountSession={showBarCount ? daySession : undefined}
+              fixedPriceRange={dayPriceRange}
+              initialVisibleSpan={initialLocation?.visibleSpan ?? DEFAULT_REVIEW_VISIBLE_SPAN}
+              systemMarkers={systemMarkers}
+              simLevels={simActive ? effectiveSimOverlay.levels : undefined}
+              simMarkers={simActive ? effectiveSimOverlay.markers : undefined}
+              simPricePoints={simActive ? effectiveSimOverlay.pricePoints : undefined}
+              onCrosshairMove={setHoveredCandle}
+              onDoubleClickTime={handleDoubleClickTime}
+              onViewportAnchorChange={handleViewportAnchorChange}
+              onLoadEarlier={daySession ? undefined : handleLoadEarlier}
+              isLoadingEarlier={isLoadingEarlier}
+              onLoadLater={replayState.status === 'idle' ? handleLoadLater : undefined}
+              isLoadingLater={isLoadingLater}
+              drawingWorkspace={drawingWorkspace}
+              referenceDrawings={setupDrawings}
+              entryMarker={setupEntryMarker}
+              exitMarkers={exitMarkers}
+              showVolume={!isCfd}
+              sessionBands={chartSessionBands}
+              showWeekendBands={!daySession && showWeekendBands}
+            />
+          </div>
+
+          {simActive && (
+            <SimTradingDrawer
+              currentMarket={market}
+              currentSymbol={activeSymbol}
+              currentPricePrecision={displayedPricePrecision}
+              state={sim.state}
+              metrics={sim.metrics}
+              markPricesByKey={sim.markPricesByKey}
+              busy={sim.busy}
+              activeTab={drawerTab}
+              onActiveTabChange={setDrawerTab}
+              drawerOpen={drawerOpen}
+              drawerHeight={drawerHeight}
+              onToggleOpen={() => setDrawerOpen((prev) => !prev)}
+              onDrawerHeightChange={setDrawerHeight}
+              onNavigateTarget={applySimNavigationTarget}
+              onClosePosition={sim.closePosition}
+              onCloseAllPositions={() => sim.closeAllPositions()}
+              onModifyPosition={sim.modifyPosition}
+              onCancelOrder={sim.cancelOrder}
+              onOpenSaveModal={() => setShowSaveRecordModal(true)}
+              inspectedRecord={sim.inspectedRecord}
+              loadingRecord={sim.loadingRecord}
+              overlayInspectedRecord={overlayInspectedRecord}
+              onToggleOverlayInspectedRecord={() =>
+                setOverlayInspectedRecord((prev) => !prev)
+              }
+              onEnableOverlayInspectedRecord={() => setOverlayInspectedRecord(true)}
+              onInspectRecord={handleInspectSimRecord}
+              onClearInspectedRecord={sim.clearInspectedRecord}
+              onUpdateRecord={sim.updateRecord}
+              onDeleteRecord={sim.deleteRecord}
+            />
+          )}
+        </div>
+
+        {simActive && rightPanelOpen && (
+          <SimTradingPanel
+            market={market}
+            symbol={activeSymbol}
+            pricePrecision={displayedPricePrecision}
+            replayActive={replayState.status !== 'idle'}
+            onStartReplayFromCurrentPosition={handleStartReplayFromCurrentPosition}
+            state={sim.state}
+            metrics={sim.metrics}
+            currentMarkPrice={sim.currentMarkPrice}
+            loading={sim.loading}
+            busy={sim.busy}
+            leverage={simLeverage}
+            onLeverageChange={setSimLeverage}
+            orderType={simOrderType}
+            onOrderTypeChange={setSimOrderType}
+            sizingMode={simSizingMode}
+            onSizingModeChange={setSimSizingMode}
+            onPlaceOrder={sim.placeOrder}
+            onOpenSaveModal={() => setShowSaveRecordModal(true)}
+            onResetAccount={sim.resetAccount}
+            onUpdateSettings={sim.updateSettings}
+            onCollapse={() => setRightPanelOpen(false)}
+          />
+        )}
       </div>
+
+      {simActive && sim.state && sim.metrics && (
+        <SimSaveRecordModal
+          isOpen={showSaveRecordModal}
+          onClose={() => setShowSaveRecordModal(false)}
+          symbol={activeSymbol}
+          state={sim.state}
+          metrics={sim.metrics}
+          busy={sim.busy}
+          onSave={async (payload) => {
+            const res = await sim.saveRecord(payload);
+            toast.success(
+              payload.saveMode === 'archive_reset'
+                ? `已保存「${res.record.title}」并重置账户为 10,000 U`
+                : `已保存阶段快照「${res.record.title}」`
+            );
+          }}
+        />
+      )}
     </div>
   );
 }

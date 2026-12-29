@@ -7,10 +7,10 @@
 本项目是一个本地运行的交易学习与复盘工作台，包含五个入口：
 
 1. **顺序学习**：导入任意 YouTube 频道或播放列表，管理学习状态，并从视频发布时间进入行情复盘。TiaBTC 频道是示例模板，不是唯一目录。
-2. **行情复盘**：查看 Bybit 永续合约历史 K 线、成交量、自由回放和持久化画图。模拟交易已下线，保留历史记录，工作台不请求模拟交易接口。
+2. **行情复盘**：查看 Bybit 永续合约历史 K 线、成交量、自由回放、持久化画图与 10,000 U 模拟交易（含逐仓市价/限价、以损定仓、止盈止损、强平、资金曲线与归档保存记录；交易计划深链激活时停用；旧 `paper_trades` 历史记录只读保留）。
 3. **bit浪浪实盘分析**：读取导入的历史交割单，左侧选择交易，右侧显示对应 K 线、成交量和开平仓标记。
 4. **仓位复盘**：读取本机保存的 Bitget UTA / Gate 永续 / Gate CFD 只读密钥，手动同步历史仓位与当前持仓，所有交易所仓位汇聚在同一列表，右侧显示对应 K 线、开平仓标记，并支持备注与标签。
-5. **全球市场**：独立读取 Gate 公共 TradFi 行情，动态读取品种/分类目录，提供分类、跨分类搜索与本机自选收藏；默认隐藏杠杆档位变体。原有黄金 XAUUSD、白银 XAGUSD、纳斯达克100 NAS100、标普500 US500、日经225 JPN225 作为无目录时的回退。支持自由回放和持久化画图；不显示成交量，不提供模拟交易。数据来源标注「Gate CFD」，内部 tab / API / 缓存键仍使用 `cfd`。
+5. **全球市场**：独立读取 Gate 公共 TradFi 行情，动态读取品种/分类目录，提供分类、跨分类搜索与本机自选收藏；默认隐藏杠杆档位变体。原有黄金 XAUUSD、白银 XAGUSD、纳斯达克100 NAS100、标普500 US500、日经225 JPN225 作为无目录时的回退。支持自由回放、持久化画图以及与永续复盘共用的 10,000 U 模拟交易与保存记录（交易计划深链激活时停用）；不显示成交量。数据来源标注「Gate CFD」，内部 tab / API / 缓存键仍使用 `cfd`。
 
 默认入口是顺序学习。项目只保留 React/Vite 前端入口，不要重新引入旧版独立 HTML 页面。不要把仓位复盘与 bit浪浪交割单、模拟交易混为一类。
 
@@ -104,7 +104,7 @@ Python 后端是纯 API 服务。禁止恢复项目目录静态文件服务；�
 - 三套画图表禁止混写。前端封装分别走 `drawing-api.ts` / `position-review-api.ts` / `bitlang-review-api.ts`。
 - CFD 画图独立走 `/api/cfd/drawings` 与 `cfd-drawing-api.ts`，写入 `cfd_drawings`；按品种隔离，list 不按周期过滤，支持撤销/重做；禁止写入前三套表。
 - 交易计划深链使用 `?tab=cfd&symbol=…&t=…` 进入全球市场，或用 `tab=review` 进入 Bybit USDT 永续行情复盘。Bybit 行情复盘、公共画线及档案接受目录内或已有缓存的有效合约，打开深链无需写入 `custom_symbols`。链接打开自由复盘，入场点与价位临时展示，价位线仅在手动「保存本次复盘」时随独立档案保存。展示计划时停用模拟交易。
-- 视频发布时间标记和交易/仓位开平仓标记属于 System Marker，禁止写入任何 drawings 表。
+- 视频发布时间标记、交易/仓位开平仓标记以及模拟交易的开平仓/止盈止损/强平/挂单覆盖线均属于只读画布标注（System Marker / TradePricePrimitive），禁止写入任何 drawings 表（`chart_drawings` / `cfd_drawings` / `position_drawings` / `bitlang_trade_drawings`）。
 - 不要把 Bit浪浪交割单、仓位复盘同步仓位与模拟交易混为一类。
 
 ### 3.5 Bit浪浪交割单
@@ -171,6 +171,9 @@ Python 后端是纯 API 服务。禁止恢复项目目录静态文件服务；�
   - `market_oi_15m`、`market_oi_15m_cache_ranges`
   - 旧表 `market_oi_1h`、`market_oi_1h_cache_ranges` 保留不删
 - 不执行生产数据库写操作。
+- 10,000 U 模拟交易相关新表（仅增量，不改旧 `paper_trades` 表或任何行情/画线表语义，并已纳入 `storage_admin.py` 备份与恢复）：
+  - `sim_accounts`、`sim_positions`、`sim_orders`、`sim_equity_snapshots`、`sim_saved_records`
+  - 回滚：停用 `/api/sim-trading/*` 路由与前端模拟交易面板即可，可按需单独 `DROP` 这五张表；旧 `paper_trades` 及所有复盘数据不受影响
 - CFD 只增量新增 `cfd_candles`（symbol/interval/timestamp 主键、OHLC）、`cfd_cache_ranges`（symbol/interval/起止毫秒/刷新时间）、`cfd_drawings`（symbol/id 主键、原周期、JSON、创建/更新时间）。不修改旧表语义或历史数据；回滚停用入口/API后可单独移除这三张表。旧 `gc_candles` 不主动删除，新库不再创建。
 - 不将账号、密码、Token、API Key、Secret、Passphrase、代理地址或连接串写入仓库、文档示例或提交信息。
 - `.run/credential-key` 与加密后的交易所密钥只存本机；用户若在聊天中粘贴过密钥，应提醒其在交易所侧轮换。
@@ -182,7 +185,7 @@ Python 后端是纯 API 服务。禁止恢复项目目录静态文件服务；�
 - 保持最小变更，沿用现有目录、组件、API 封装和 CSS Token。
 - 不创建新的独立入口；导航统一由 `AppShell.tsx` 管理。
 - 公共 Bybit 行情请求走 `web/src/api/market-api.ts`；仓位复盘走 `web/src/api/position-review-api.ts`；bit浪浪备注/标签/画图走 `web/src/api/bitlang-review-api.ts`。不要在组件内散落新的行情或账户请求。
-- CFD 公共行情走 `web/src/api/cfd-api.ts`，画图走 `web/src/api/cfd-drawing-api.ts`；页面复用 `ChartWorkspace` 的 cfd 模式，记忆键与永续隔离。CFD 隐藏模拟交易入口，也不请求模拟交易 API。
+- CFD 公共行情走 `web/src/api/cfd-api.ts`，画图走 `web/src/api/cfd-drawing-api.ts`；页面复用 `ChartWorkspace` 的 cfd 模式，记忆键与永续隔离。永续与 CFD 共用 10,000 U 模拟交易账户（`/api/sim-trading/*`，封装在 `web/src/api/sim-trading-api.ts`），交易计划深链激活时停用。
 - 不为一次修复引入大型框架或新的状态管理库。
 - 用户提示走全局 toast / 确认框（`web/src/ui/feedback/`）；确认框打开时给 `.app-shell` 加 `inert`。不要回退到原生 `alert` / `confirm`。
 - 筛选、排序、分页、周期、当前选中项和工作台内部视图等非敏感界面偏好，应通过 `web/src/ui/persistence/local-ui-state.ts` 做容错的本机记忆；顶部默认入口仍是顺序学习。禁止记忆 API 密钥、笔记草稿、弹窗、错误、加载态或其它短暂操作状态。
@@ -200,6 +203,7 @@ Python 后端是纯 API 服务。禁止恢复项目目录静态文件服务；�
 | --- | --- |
 | `start-workspace.ps1` / `start-workspace.sh` | Windows / macOS：检查依赖、启动前后端、打开指定工作台 |
 | `study_server.py` | API、数据库初始化、行情缓存、画图、模拟交易与仓位复盘持久化 |
+| `sim_trading_store.py` | 10,000 U 模拟交易（永续 + CFD）逐仓账户、挂单、持仓、结算、资金曲线与归档记录存储 |
 | `workspace_schema.py` | 当前功能所需的 SQLite 建表定义；不新建退役 OI/CVD 表 |
 | `position_fill_assignment.py` | 跨交易所仓位成交归属与聚合 |
 | `position_review_reader.py` | 同一只读快照中的仓位摘要与按交易所 / 合约 / 时间范围读取成交 |
@@ -220,7 +224,9 @@ Python 后端是纯 API 服务。禁止恢复项目目录静态文件服务；�
 | `web/src/chart/review-indicators.ts` | 原生指标模板恢复、分工作台偏好和复盘价格范围 |
 | `web/src/chart/native-drawings.ts` | 旧画线读取、原生画线事件与存储 ID 映射，原生参数保存在 options.tradeCanvas |
 | `web/src/chart/chart-time.ts` | 毫秒/秒边界转换和北京时间格式化 |
-| `web/src/features/review-workspace/ChartWorkspace.tsx` | 行情与视频复盘组合 |
+| `web/src/features/review-workspace/ChartWorkspace.tsx` | 行情与视频复盘组合（含模拟交易侧栏、底部抽屉与只读图上覆盖） |
+| `web/src/features/sim-trading/` | 10,000 U 模拟交易引擎（`sim-math.ts` / `sim-matcher.ts` / `useSimTrading.ts`）与 UI（`SimTradingPanel.tsx` / `SimTradingDrawer.tsx` / `SimSaveRecordModal.tsx`） |
+| `web/src/api/sim-trading-api.ts` | 模拟交易后端 API 封装 |
 | `web/src/features/review-workspace/useDrawingWorkspace.ts` | server/memory/position/bitlang/cfd/session 画线持久化和写入队列 |
 | `web/src/features/bitlang/BitlangTradeWorkspace.tsx` | 交割单列表、筛选、K 线/看板切换和按交易持久化画图 |
 | `web/src/features/bitlang/BitlangTradeChart.tsx` | 交割单图表、复制图表、按交易持久化画图 |
@@ -295,4 +301,4 @@ Python 后端是纯 API 服务。禁止恢复项目目录静态文件服务；�
 24. 顺序学习可粘贴非 Tia 频道/播放列表并导入为按发布时间排序的清单；Tia 是「示例模板 / Tia」一键填入，不是唯一入口。同一来源刷新增量合并，已有标题与发布时间不被覆盖。
 25. 仓位复盘账户管理中，平台连接展开后显示邀请披露（不只写「支持作者」）；CTA 链接随设置 / `config.local.json` / 环境变量变化。未配置时说明如何填写。README 有 MIT 许可与支持作者说明。
 26. 仓位列表极端 ROI（`|roi| ≥ 999%`）只改展示为 `>±999%`，不改盈亏数字。
-27. CFD 动态目录各分类与七个周期可切换；下拉支持跨分类搜索、自选收藏与本机记忆，杠杆变体默认隐藏，单字母股票可收藏；目录离线/失败回退，历史品种仍可读；无成交量副图/读数、无模拟交易入口或请求；休市不造 K 线，右方向键推进实际行情；画图刷新/跨周期保留、切品种隔离；CFD 记忆与永续隔离；GC 不再触发样本下载。
+27. CFD 动态目录各分类与七个周期可切换；下拉支持跨分类搜索、自选收藏与本机记忆，杠杆变体默认隐藏，单字母股票可收藏；目录离线/失败回退，历史品种仍可读；无成交量副图/读数；自由回放支持 10,000 U 模拟交易与保存记录（交易计划深链时停用）；休市不造 K 线，右方向键推进实际行情；画图刷新/跨周期保留、切品种隔离；CFD 记忆与永续隔离；GC 不再触发样本下载。
