@@ -17,6 +17,7 @@ export interface ChartPriceLevel {
   title: string;
   color: string;
   dashed?: boolean;
+  precision?: number;
 }
 
 export interface ChartAnnotations {
@@ -29,11 +30,12 @@ export interface ChartAnnotations {
 
 /** Read-only annotations share the price pane, never the editable drawing store. */
 export function drawTradePrices(
-  ctx: CanvasRenderingContext2D, { data, viewport }: OverlayRenderContext,
+  ctx: CanvasRenderingContext2D, { data, viewport, theme }: OverlayRenderContext,
   scale: FrameScale, { levels, points, markers, trajectory, reviewOverlay }: ChartAnnotations,
 ) {
   const { x: left, y: top, width, height } = viewport.chartRect;
   const right = left + width;
+  const isLightTheme = theme?.background?.toLowerCase() === '#ffffff';
   ctx.save();
   ctx.beginPath();
   ctx.rect(left, top, width, height);
@@ -43,21 +45,52 @@ export function drawTradePrices(
     reviewOverlay(ctx, scale, viewport);
     ctx.restore();
   }
-  ctx.font = '11px Arial, sans-serif';
+  ctx.font = '600 11px "IBM Plex Sans", "Segoe UI", Arial, sans-serif';
   ctx.textAlign = 'right';
+  ctx.textBaseline = 'middle';
   ctx.lineWidth = 1;
   for (const level of levels) {
     const rawX = scale.timeToX(level.timestampMs);
     const y = scale.priceToY(level.price);
     if ((Number.isFinite(rawX) && rawX > right) || !Number.isFinite(y) || y < top || y > top + height) continue;
     const startX = Number.isFinite(rawX) ? Math.max(left, rawX) : left;
+    const alignedY = Math.round(y) + 0.5;
     ctx.setLineDash(level.dashed === false ? [] : [6, 4]);
-    ctx.strokeStyle = ctx.fillStyle = level.color;
+    ctx.strokeStyle = level.color;
     ctx.beginPath();
-    ctx.moveTo(startX, y);
-    ctx.lineTo(right, y);
+    ctx.moveTo(startX, alignedY);
+    ctx.lineTo(right, alignedY);
     ctx.stroke();
-    ctx.fillText(level.title + ' ' + formatPrice(level.price), right - 8, Math.max(top + 12, y - 5));
+
+    const labelText = `${level.title} ${formatPrice(level.price, level.precision)}`;
+    const textWidth = ctx.measureText(labelText).width;
+    const padX = 6;
+    const pillH = 18;
+    const pillW = textWidth + padX * 2;
+    const pillX = right - 24 - pillW;
+    const pillY = Math.max(top + 3, Math.min(top + height - pillH - 3, alignedY - pillH - 3));
+
+    ctx.save();
+    ctx.setLineDash([]);
+    ctx.beginPath();
+    if (typeof ctx.roundRect === 'function') {
+      ctx.roundRect(pillX, pillY, pillW, pillH, 4);
+    } else {
+      ctx.rect(pillX, pillY, pillW, pillH);
+    }
+    ctx.fillStyle = isLightTheme ? 'rgba(255, 255, 255, 0.88)' : 'rgba(19, 23, 34, 0.82)';
+    ctx.fill();
+    ctx.globalAlpha = isLightTheme ? 0.1 : 0.14;
+    ctx.fillStyle = level.color;
+    ctx.fill();
+    ctx.globalAlpha = isLightTheme ? 0.38 : 0.44;
+    ctx.strokeStyle = level.color;
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    ctx.restore();
+
+    ctx.fillStyle = level.color;
+    ctx.fillText(labelText, pillX + pillW - padX, pillY + pillH / 2 + 0.5);
   }
   ctx.setLineDash([6, 4]);
   if (trajectory && trajectory.length > 1) {

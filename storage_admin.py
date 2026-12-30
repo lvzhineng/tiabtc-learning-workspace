@@ -19,6 +19,11 @@ SIM_ACCOUNT_TABLES = (
     "sim_equity_snapshots",
 )
 
+SIM_OPTIONAL_BACKUP_COLUMNS = {
+    "sim_positions": frozenset({"quote_source"}),
+    "sim_orders": frozenset({"quote_source"}),
+}
+
 ASSET_TABLES = (
     "app_settings",
     "custom_symbols",
@@ -150,6 +155,7 @@ def get_storage_summary(database_file: Path, read_database, state_file: Path | N
                 + _table_count(connection, existing, "bitlang_trade_drawings")
             ),
             "reviewSessions": _table_count(connection, existing, "review_sessions"),
+            "simSavedRecords": _table_count(connection, existing, "sim_saved_records"),
         }
 
     learning_count = 0
@@ -231,6 +237,7 @@ def _upsert_generic_rows(connection, table: str, rows: list[dict]) -> int:
     columns = _table_columns(connection, table)
     if not columns:
         return 0
+    optional_cols = SIM_OPTIONAL_BACKUP_COLUMNS.get(table, frozenset())
     placeholders = ", ".join("?" for _ in columns)
     col_list = ", ".join(columns)
     sql = f"INSERT OR REPLACE INTO {table} ({col_list}) VALUES ({placeholders})"
@@ -244,9 +251,17 @@ def _upsert_generic_rows(connection, table: str, rows: list[dict]) -> int:
             if not present:
                 continue
             p_sql = f"INSERT OR REPLACE INTO {table} ({', '.join(present)}) VALUES ({', '.join('?' for _ in present)})"
-            connection.execute(p_sql, tuple(item[col] for col in present))
+            values = tuple(
+                "" if col in optional_cols and item[col] is None else item[col]
+                for col in present
+            )
+            connection.execute(p_sql, values)
         else:
-            connection.execute(sql, tuple(item[col] for col in columns))
+            values = tuple(
+                "" if col in optional_cols and item[col] is None else item[col]
+                for col in columns
+            )
+            connection.execute(sql, values)
         count += 1
     return count
 
@@ -393,7 +408,10 @@ def restore_user_backup(
                 if table not in existing or not isinstance(rows, list):
                     complete = False
                     break
-                required = set(_table_columns(connection, table))
+                required = (
+                    set(_table_columns(connection, table))
+                    - SIM_OPTIONAL_BACKUP_COLUMNS.get(table, frozenset())
+                )
                 owner = "id" if table == "sim_accounts" else "account_id"
                 if any(not isinstance(row, dict) or not required.issubset(row)
                        or row[owner] != "default" for row in rows):

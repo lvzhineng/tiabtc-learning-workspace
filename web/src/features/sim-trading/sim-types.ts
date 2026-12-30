@@ -3,8 +3,9 @@ import type { SystemMarker } from '@/chart/system-marker';
 import type { TradePricePoint } from '@/chart/TradePricePrimitive';
 
 export type SimMarket = 'perpetual' | 'cfd';
+export type SimQuoteSource = 'bybit' | 'gate' | 'exness';
 export type SimSide = 'LONG' | 'SHORT';
-export type SimOrderType = 'MARKET' | 'LIMIT';
+export type SimOrderType = 'MARKET' | 'LIMIT' | 'STOP';
 export type SimPositionStatus = 'OPEN' | 'CLOSED' | 'LIQUIDATED';
 export type SimCloseReason =
   | 'MANUAL'
@@ -36,6 +37,7 @@ export interface SimPosition {
   id: string;
   accountId: string;
   market: SimMarket;
+  quoteSource?: SimQuoteSource;
   symbol: string;
   side: SimSide;
   status: SimPositionStatus;
@@ -65,6 +67,7 @@ export interface SimOrder {
   id: string;
   accountId: string;
   market: SimMarket;
+  quoteSource?: SimQuoteSource;
   symbol: string;
   side: SimSide;
   orderType: SimOrderType;
@@ -97,11 +100,20 @@ export interface SimEquityPoint {
 
 export interface SimRecordContext {
   market?: SimMarket;
+  quoteSource?: SimQuoteSource;
   symbol?: string;
   timeframe?: ReviewTimeframe;
   replayStartMs?: number | null;
   replayCursorMs?: number | null;
   [key: string]: unknown;
+}
+
+export interface SimNavigateTarget {
+  market: SimMarket;
+  symbol: string;
+  quoteSource?: SimQuoteSource;
+  timeMs?: number | null;
+  inspectRecordId?: string | null;
 }
 
 export interface SimSavedRecordSummary {
@@ -206,6 +218,86 @@ export interface SimChartOverlay {
   pricePoints: TradePricePoint[];
 }
 
+export interface SimOrderDraft {
+  side: SimSide;
+  orderType: SimOrderType;
+  entryPrice: number;
+  quantity: number;
+  tpPrice: number | null;
+  slPrice: number | null;
+  liqPrice: number;
+}
+
+export interface SimOverlayPosition {
+  id: string;
+  side: SimSide;
+  leverage: number;
+  entryPrice: number;
+  quantity: number;
+  margin: number;
+  tpPrice: number | null;
+  slPrice: number | null;
+  liqPrice: number;
+  openFee: number;
+  riskAmount: number | null;
+  openedAtMs: number;
+  realizedPnl: number;
+}
+
+export interface SimOverlayOrder {
+  id: string;
+  side: SimSide;
+  orderType?: 'LIMIT' | 'STOP';
+  leverage: number;
+  limitPrice: number;
+  quantity: number;
+  margin: number;
+  tpPrice: number | null;
+  slPrice: number | null;
+  createdAtMs: number;
+}
+
+export interface SimQuickOrderConfig {
+  replayActive: boolean;
+  leverage: number;
+  margin: number;
+  availableBalance: number;
+  sizingMode?: 'margin' | 'risk';
+  feeMaker?: number;
+  onStartReplay: () => void;
+  onQuickPlaceOrder: (input: {
+    side: 'LONG' | 'SHORT';
+    orderType: 'MARKET' | 'LIMIT' | 'STOP';
+    price: number;
+  }) => Promise<void>;
+  onPrefillOrder: (input: {
+    side: 'LONG' | 'SHORT';
+    orderType: 'LIMIT' | 'STOP';
+    price: number;
+  }) => void;
+}
+
+export interface SimChartInteraction {
+  positions: SimOverlayPosition[];
+  orders: SimOverlayOrder[];
+  draft?: SimOrderDraft | null;
+  markPrice: number | null;
+  feeTaker: number;
+  pricePrecision: number;
+  busy?: boolean;
+  quickOrder?: SimQuickOrderConfig | null;
+  onUpdatePositionTpSl: (
+    positionId: string,
+    patch: { tpPrice?: number | null; slPrice?: number | null }
+  ) => Promise<void>;
+  onClosePosition: (positionId: string) => Promise<void>;
+  onUpdateOrder: (
+    orderId: string,
+    patch: { limitPrice?: number; tpPrice?: number | null; slPrice?: number | null }
+  ) => Promise<void>;
+  onCancelOrder: (orderId: string) => Promise<void>;
+}
+
 export interface SimRiskSizingInput {
   riskAmount: number;
   entryPrice: number;
@@ -223,6 +315,8 @@ export interface SimRiskSizingResult {
 
 export interface SimOrderPreviewInput {
   side: SimSide;
+  orderType?: SimOrderType;
+  markPrice?: number | null;
   entryPrice: number;
   leverage: number;
   margin?: number;
@@ -265,6 +359,7 @@ export interface SimUpdateSettingsPayload {
 
 export interface SimPlaceOrderPayload {
   market: SimMarket;
+  quoteSource?: SimQuoteSource;
   symbol: string;
   side: SimSide;
   orderType: SimOrderType;
@@ -272,6 +367,7 @@ export interface SimPlaceOrderPayload {
   margin: number;
   price?: number;
   limitPrice?: number;
+  markPrice?: number;
   tpPrice?: number | null;
   slPrice?: number | null;
   riskAmount?: number | null;
@@ -283,6 +379,14 @@ export interface SimModifyPositionPayload {
   tpPrice?: number | null;
   slPrice?: number | null;
   note?: string;
+  markPrice?: number;
+}
+
+export interface SimModifyOrderPayload {
+  limitPrice?: number;
+  tpPrice?: number | null;
+  slPrice?: number | null;
+  markPrice?: number;
 }
 
 export interface SimClosePositionPayload {
@@ -325,6 +429,11 @@ export interface SimPlaceOrderResponse {
 export interface SimPositionMutationResponse {
   state: SimStateResponse;
   position: SimPosition;
+}
+
+export interface SimOrderMutationResponse {
+  state: SimStateResponse;
+  order: SimOrder;
 }
 
 export interface SimSettleResponse {

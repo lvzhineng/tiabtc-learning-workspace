@@ -7,6 +7,7 @@ import {
   restoreWorkspaceBackup,
   type StorageSummary,
 } from '@/api/workspace-settings-api';
+import { clearStoredSimSessionState } from '@/features/sim-trading/useSimTrading';
 import { confirmDialog } from '@/ui/feedback/confirm';
 import { toast } from '@/ui/feedback/toast';
 
@@ -95,6 +96,7 @@ export function StorageBackupPanel() {
     setBusy(true);
     try {
       const result = await restoreWorkspaceBackup(parsed);
+      clearStoredSimSessionState();
       const totalRestored = Object.values(result.restored).reduce((sum, n) => sum + n, 0);
       if (result.warnings.length > 0) {
         toast.warning(`已恢复 ${totalRestored} 条记录（${result.warnings[0]}）`);

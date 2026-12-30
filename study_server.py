@@ -1638,6 +1638,11 @@ class StudyHandler(BaseHTTPRequestHandler):
             if sim_parts is not None and len(sim_parts) == 3:
                 if sim_parts[0] == "orders" and sim_parts[2] == "cancel":
                     return self.send_json(HTTPStatus.OK, SIM_TRADING.cancel_order(sim_parts[1]))
+                if sim_parts[0] == "orders" and sim_parts[2] == "modify":
+                    return self.send_json(
+                        HTTPStatus.OK,
+                        SIM_TRADING.modify_order(sim_parts[1], payload),
+                    )
                 if sim_parts[0] == "positions" and sim_parts[2] == "modify":
                     return self.send_json(
                         HTTPStatus.OK,
@@ -1725,6 +1730,8 @@ class StudyHandler(BaseHTTPRequestHandler):
             return self.send_json(HTTPStatus.NOT_FOUND, {"error": str(error)})
         except (ValueError, TypeError, OverflowError, AttributeError, json.JSONDecodeError) as error:
             return self.send_json(HTTPStatus.BAD_REQUEST, {"error": str(error)})
+        except sqlite3.IntegrityError as error:
+            return self.send_json(HTTPStatus.BAD_REQUEST, {"error": f"数据完整性校验失败：{error}"})
         except RuntimeError as error:
             return self.send_json(HTTPStatus.BAD_GATEWAY, {"error": str(error)})
         return self.send_error(HTTPStatus.NOT_FOUND)

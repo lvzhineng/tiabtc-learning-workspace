@@ -18,8 +18,16 @@ DEFAULT_LEVERAGE = 10.0
 MAINTENANCE_MARGIN_RATE = 0.005
 
 SIM_MARKETS = {"perpetual", "cfd"}
+SIM_MARKET_QUOTE_SOURCES = {
+    "perpetual": {"bybit"},
+    "cfd": {"gate", "exness"},
+}
+DEFAULT_QUOTE_SOURCE_BY_MARKET = {
+    "perpetual": "bybit",
+    "cfd": "gate",
+}
 SIM_SIDES = {"LONG", "SHORT"}
-SIM_ORDER_TYPES = {"MARKET", "LIMIT"}
+SIM_ORDER_TYPES = {"MARKET", "LIMIT", "STOP"}
 SIM_SAVE_MODES = {"archive_reset", "snapshot"}
 SIM_CLOSE_REASONS = {
     "MANUAL",
@@ -68,6 +76,27 @@ def _validate_market(market) -> str:
     if not isinstance(market, str) or market not in SIM_MARKETS:
         raise ValueError("模拟交易市场必须为 perpetual 或 cfd")
     return market
+
+
+def _validate_quote_source(market: str, value) -> str:
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return DEFAULT_QUOTE_SOURCE_BY_MARKET[market]
+    if not isinstance(value, str):
+        raise ValueError("行情数据源必须是文本")
+    cleaned = value.strip().lower()
+    if cleaned not in SIM_MARKET_QUOTE_SOURCES[market]:
+        if market == "perpetual":
+            raise ValueError("永续合约模拟交易仅支持 bybit 行情源")
+        raise ValueError("全球市场模拟交易仅支持 gate 或 exness 行情源")
+    return cleaned
+
+
+def _normalize_quote_source(market: str, raw_value) -> str:
+    if isinstance(raw_value, str):
+        cleaned = raw_value.strip().lower()
+        if cleaned in SIM_MARKET_QUOTE_SOURCES.get(market, ()):
+            return cleaned
+    return DEFAULT_QUOTE_SOURCE_BY_MARKET.get(market, "bybit")
 
 
 def _validate_symbol(symbol) -> str:
@@ -164,10 +193,12 @@ def _account_to_dict(row) -> dict:
 
 
 def _position_to_dict(row) -> dict:
+    raw_quote_source = row["quote_source"] if "quote_source" in row.keys() else ""
     return {
         "id": row["id"],
         "accountId": row["account_id"],
         "market": row["market"],
+        "quoteSource": _normalize_quote_source(row["market"], raw_quote_source),
         "symbol": row["symbol"],
         "side": row["side"],
         "status": row["status"],
@@ -195,10 +226,12 @@ def _position_to_dict(row) -> dict:
 
 
 def _order_to_dict(row) -> dict:
+    raw_quote_source = row["quote_source"] if "quote_source" in row.keys() else ""
     return {
         "id": row["id"],
         "accountId": row["account_id"],
         "market": row["market"],
+        "quoteSource": _normalize_quote_source(row["market"], raw_quote_source),
         "symbol": row["symbol"],
         "side": row["side"],
         "orderType": row["order_type"],
@@ -365,7 +398,13 @@ class SimTradingStore:
             "savedRecords": [_saved_record_to_dict(row, include_details=False) for row in saved_records],
         }
 
-    def _available_balance(self, connection, account_balance: float, fee_maker: float) -> float:
+    def _available_balance(
+        self,
+        connection,
+        account_balance: float,
+        fee_maker: float,
+        fee_taker: float,
+    ) -> float:
         used_margin = float(
             connection.execute(
                 "SELECT COALESCE(SUM(margin), 0.0) FROM sim_positions WHERE account_id = ? AND status = 'OPEN'",
@@ -374,9 +413,10 @@ class SimTradingStore:
         )
         pending_reserved = float(
             connection.execute(
-                "SELECT COALESCE(SUM(margin + margin * leverage * ?), 0.0) "
+                "SELECT COALESCE(SUM(margin + margin * leverage * "
+                "CASE WHEN order_type = 'STOP' THEN ? ELSE ? END), 0.0) "
                 "FROM sim_orders WHERE account_id = ? AND status = 'PENDING'",
-                (fee_maker, DEFAULT_ACCOUNT_ID),
+                (fee_taker, fee_maker, DEFAULT_ACCOUNT_ID),
             ).fetchone()[0]
         )
         return account_balance - used_margin - pending_reserved
@@ -438,14 +478,16 @@ class SimTradingStore:
         if not isinstance(payload, dict):
             raise ValueError("下单参数必须是对象")
         market = _validate_market(payload.get("market"))
+        quote_source = _validate_quote_source(market, payload.get("quoteSource"))
         symbol = _validate_symbol(payload.get("symbol"))
         side = _validate_side(payload.get("side"))
         order_type = payload.get("orderType", "MARKET")
         if not isinstance(order_type, str) or order_type not in SIM_ORDER_TYPES:
-            raise ValueError("订单类型必须为 MARKET 或 LIMIT")
+            raise ValueError("订单类型必须为 MARKET、LIMIT 或 STOP")
         margin = _validate_positive_price(payload.get("margin"), "保证金")
         tp_price = _validate_optional_price(payload.get("tpPrice"), "止盈价")
         sl_price = _validate_optional_price(payload.get("slPrice"), "止损价")
+        mark_price = _validate_optional_price(payload.get("markPrice"), "当前标记价格")
         risk_amount = _validate_optional_price(payload.get("riskAmount"), "风险金额")
         note = _validate_note(payload.get("note"))
         raw_time = payload.get("timeMs")
@@ -458,13 +500,26 @@ class SimTradingStore:
             if raw_price is None:
                 raw_price = payload.get("entryPrice")
             exec_price = _validate_positive_price(raw_price, "成交价格")
-        else:
+        elif order_type == "LIMIT":
             raw_price = payload.get("limitPrice")
             if raw_price is None:
                 raw_price = payload.get("price")
             exec_price = _validate_positive_price(raw_price, "限价价格")
+        else:
+            raw_price = payload.get("triggerPrice")
+            if raw_price is None:
+                raw_price = payload.get("limitPrice")
+            if raw_price is None:
+                raw_price = payload.get("price")
+            exec_price = _validate_positive_price(raw_price, "触发价格")
 
-        # Validate TP / SL direction on new order relative to execution/limit price
+        if order_type == "STOP" and mark_price is not None:
+            if side == "LONG" and exec_price <= mark_price:
+                raise ValueError("做多突破价必须高于当前价")
+            if side == "SHORT" and exec_price >= mark_price:
+                raise ValueError("做空突破价必须低于当前价")
+
+        # Validate TP / SL direction on new order relative to execution/limit/trigger price
         if tp_price is not None:
             if side == "LONG" and tp_price <= exec_price:
                 raise ValueError("多单止盈价必须高于入场价")
@@ -485,7 +540,8 @@ class SimTradingStore:
             )
             balance = float(account["balance"])
             fee_maker = float(account["fee_maker"])
-            available = self._available_balance(connection, balance, fee_maker)
+            fee_taker = float(account["fee_taker"])
+            available = self._available_balance(connection, balance, fee_maker, fee_taker)
             notional = margin * leverage
             quantity = _validate_positive_price(notional / exec_price, "下单数量")
             liq_price = _validate_positive_price(
@@ -496,7 +552,7 @@ class SimTradingStore:
             now = _now_iso()
 
             if order_type == "MARKET":
-                open_fee = notional * float(account["fee_taker"])
+                open_fee = notional * fee_taker
                 if available + BALANCE_EPSILON < margin + open_fee:
                     raise ValueError("可用保证金不足（含开仓手续费）")
                 new_balance = balance - open_fee
@@ -507,16 +563,17 @@ class SimTradingStore:
                 )
                 connection.execute(
                     """INSERT INTO sim_positions (
-                           id, account_id, market, symbol, side, status, leverage,
+                           id, account_id, market, quote_source, symbol, side, status, leverage,
                            margin, initial_margin, quantity, initial_quantity,
                            entry_price, exit_price, tp_price, sl_price, liq_price,
                            open_fee, close_fee, realized_pnl, risk_amount,
                            close_reason, note, opened_at_ms, closed_at_ms, created_at, updated_at
-                       ) VALUES (?, ?, ?, ?, ?, 'OPEN', ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, 0.0, ?, ?, NULL, ?, ?, NULL, ?, ?)""",
+                       ) VALUES (?, ?, ?, ?, ?, ?, 'OPEN', ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, 0.0, ?, ?, NULL, ?, ?, NULL, ?, ?)""",
                     (
                         pos_id,
                         DEFAULT_ACCOUNT_ID,
                         market,
+                        quote_source,
                         symbol,
                         side,
                         leverage,
@@ -546,24 +603,26 @@ class SimTradingStore:
                 state = self._read_state_from_connection(connection)
                 return {"state": state, "position": _position_to_dict(pos_row)}
 
-            # LIMIT order: reserve both margin and maker open fee
-            maker_open_fee = notional * fee_maker
-            if available + BALANCE_EPSILON < margin + maker_open_fee:
+            # LIMIT / STOP order: reserve margin + open fee (maker for LIMIT, taker for STOP)
+            reserved_open_fee = notional * (fee_taker if order_type == "STOP" else fee_maker)
+            if available + BALANCE_EPSILON < margin + reserved_open_fee:
                 raise ValueError("可用保证金不足（含开仓手续费）")
             order_id = str(uuid.uuid4())
             connection.execute(
                 """INSERT INTO sim_orders (
-                       id, account_id, market, symbol, side, order_type, status,
+                       id, account_id, market, quote_source, symbol, side, order_type, status,
                        limit_price, leverage, margin, quantity, tp_price, sl_price,
                        risk_amount, created_at_ms, filled_at_ms, cancelled_at_ms,
                        position_id, created_at, updated_at
-                   ) VALUES (?, ?, ?, ?, ?, 'LIMIT', 'PENDING', ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?, ?)""",
+                   ) VALUES (?, ?, ?, ?, ?, ?, ?, 'PENDING', ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?, ?)""",
                 (
                     order_id,
                     DEFAULT_ACCOUNT_ID,
                     market,
+                    quote_source,
                     symbol,
                     side,
+                    order_type,
                     exec_price,
                     leverage,
                     margin,
@@ -605,14 +664,138 @@ class SimTradingStore:
             state = self._read_state_from_connection(connection)
         return {"state": state}
 
+    def modify_order(self, order_id: str, payload: dict) -> dict:
+        if not isinstance(order_id, str) or not order_id.strip():
+            raise ValueError("挂单 ID 无效")
+        if not isinstance(payload, dict) or not payload:
+            raise ValueError("挂单修改参数无效")
+        allowed = {"limitPrice", "triggerPrice", "tpPrice", "slPrice", "markPrice"}
+        if set(payload) - allowed:
+            raise ValueError("包含不支持的挂单修改字段")
+        if not (set(payload) & {"limitPrice", "triggerPrice", "tpPrice", "slPrice"}):
+            raise ValueError("挂单修改参数无效")
+
+        with self._lock, self._database() as connection:
+            account = self._ensure_default_account(connection)
+            row = connection.execute(
+                "SELECT * FROM sim_orders WHERE id = ? AND account_id = ?",
+                (order_id, DEFAULT_ACCOUNT_ID),
+            ).fetchone()
+            if row is None:
+                raise SimTradingNotFoundError("模拟挂单不存在")
+            if row["status"] != "PENDING":
+                raise ValueError("该挂单已成交或已撤销，无法修改")
+
+            side = row["side"]
+            order_type = row["order_type"]
+            margin = float(row["margin"])
+            leverage = float(row["leverage"])
+            notional = margin * leverage
+            price_label = "触发价格" if order_type == "STOP" else "限价价格"
+            price_changed = "triggerPrice" in payload or "limitPrice" in payload
+            if price_changed:
+                raw_price = payload.get("triggerPrice")
+                if raw_price is None:
+                    raw_price = payload.get("limitPrice")
+                new_limit_price = _validate_positive_price(raw_price, price_label)
+                if (
+                    "triggerPrice" in payload
+                    and "limitPrice" in payload
+                    and payload["triggerPrice"] is not None
+                    and payload["limitPrice"] is not None
+                ):
+                    alt_price = _validate_positive_price(payload["limitPrice"], price_label)
+                    if alt_price != new_limit_price:
+                        raise ValueError("triggerPrice 与 limitPrice 不能不一致")
+                new_quantity = _validate_positive_price(notional / new_limit_price, "下单数量")
+            else:
+                new_limit_price = float(row["limit_price"])
+                new_quantity = float(row["quantity"])
+
+            mark_price = (
+                _validate_optional_price(payload["markPrice"], "当前标记价格")
+                if "markPrice" in payload
+                else None
+            )
+            if order_type == "STOP" and mark_price is not None:
+                if side == "LONG" and new_limit_price <= mark_price:
+                    raise ValueError("做多突破价必须高于当前价")
+                if side == "SHORT" and new_limit_price >= mark_price:
+                    raise ValueError("做空突破价必须低于当前价")
+
+            new_tp = (
+                _validate_optional_price(payload["tpPrice"], "止盈价")
+                if "tpPrice" in payload
+                else (float(row["tp_price"]) if row["tp_price"] is not None else None)
+            )
+            new_sl = (
+                _validate_optional_price(payload["slPrice"], "止损价")
+                if "slPrice" in payload
+                else (float(row["sl_price"]) if row["sl_price"] is not None else None)
+            )
+            if new_tp is not None:
+                if side == "LONG" and new_tp <= new_limit_price:
+                    raise ValueError("多单止盈价必须高于入场价")
+                if side == "SHORT" and new_tp >= new_limit_price:
+                    raise ValueError("空单止盈价必须低于入场价")
+            if new_sl is not None:
+                if side == "LONG" and new_sl >= new_limit_price:
+                    raise ValueError("多单止损价必须低于入场价")
+                if side == "SHORT" and new_sl <= new_limit_price:
+                    raise ValueError("空单止损价必须高于入场价")
+            liq_price = _validate_positive_price(
+                compute_isolated_liq_price(side, new_limit_price, leverage), "强平价"
+            )
+            if new_sl is not None and (new_sl <= liq_price if side == "LONG" else new_sl >= liq_price):
+                raise ValueError("止损价必须在强平前触发，请调整止损或降低杠杆")
+
+            balance = float(account["balance"])
+            fee_maker = float(account["fee_maker"])
+            fee_taker = float(account["fee_taker"])
+            available = self._available_balance(connection, balance, fee_maker, fee_taker)
+            if available + BALANCE_EPSILON < 0:
+                raise ValueError("可用保证金不足（含开仓手续费）")
+
+            open_fee_rate = fee_taker if order_type == "STOP" else fee_maker
+            if new_sl is None:
+                new_risk_amount = None
+            elif price_changed or "slPrice" in payload:
+                computed_risk = (
+                    abs(new_limit_price - new_sl) * new_quantity
+                    + new_quantity * (new_limit_price * open_fee_rate + new_sl * fee_taker)
+                )
+                new_risk_amount = (
+                    computed_risk if math.isfinite(computed_risk) and computed_risk > 0 else None
+                )
+            else:
+                new_risk_amount = (
+                    float(row["risk_amount"]) if row["risk_amount"] is not None else None
+                )
+
+            now = _now_iso()
+            connection.execute(
+                """UPDATE sim_orders
+                   SET limit_price = ?, quantity = ?, tp_price = ?, sl_price = ?, risk_amount = ?, updated_at = ?
+                   WHERE id = ?""",
+                (new_limit_price, new_quantity, new_tp, new_sl, new_risk_amount, now, order_id),
+            )
+            updated = connection.execute(
+                "SELECT * FROM sim_orders WHERE id = ?",
+                (order_id,),
+            ).fetchone()
+            state = self._read_state_from_connection(connection)
+        return {"state": state, "order": _order_to_dict(updated)}
+
     def modify_position(self, position_id: str, payload: dict) -> dict:
         if not isinstance(position_id, str) or not position_id.strip():
             raise ValueError("仓位 ID 无效")
         if not isinstance(payload, dict) or not payload:
             raise ValueError("仓位修改参数无效")
-        allowed = {"tpPrice", "slPrice", "note"}
+        allowed = {"tpPrice", "slPrice", "note", "markPrice"}
         if set(payload) - allowed:
             raise ValueError("包含不支持的仓位修改字段")
+        if not (set(payload) & {"tpPrice", "slPrice", "note"}):
+            raise ValueError("仓位修改参数无效")
 
         with self._lock, self._database() as connection:
             self._ensure_default_account(connection)
@@ -627,6 +810,11 @@ class SimTradingStore:
             if not is_open and ("tpPrice" in payload or "slPrice" in payload):
                 raise ValueError("已平仓位不可修改止盈或止损")
 
+            mark_price = (
+                _validate_optional_price(payload["markPrice"], "当前标记价格")
+                if "markPrice" in payload
+                else None
+            )
             new_tp = (
                 _validate_optional_price(payload["tpPrice"], "止盈价")
                 if "tpPrice" in payload
@@ -637,13 +825,25 @@ class SimTradingStore:
                 if "slPrice" in payload
                 else (float(row["sl_price"]) if row["sl_price"] is not None else None)
             )
+            if is_open and mark_price is not None:
+                if "tpPrice" in payload and new_tp is not None:
+                    if row["side"] == "LONG" and new_tp <= mark_price:
+                        raise ValueError("多单止盈价必须高于当前价")
+                    if row["side"] == "SHORT" and new_tp >= mark_price:
+                        raise ValueError("空单止盈价必须低于当前价")
+                if "slPrice" in payload and new_sl is not None:
+                    if row["side"] == "LONG" and new_sl >= mark_price:
+                        raise ValueError("多单止损价必须低于当前价")
+                    if row["side"] == "SHORT" and new_sl <= mark_price:
+                        raise ValueError("空单止损价必须高于当前价")
+
             if is_open and new_tp is not None and new_sl is not None:
                 if row["side"] == "LONG" and new_tp <= new_sl:
                     raise ValueError("多单止盈价必须高于止损价")
                 if row["side"] == "SHORT" and new_tp >= new_sl:
                     raise ValueError("空单止盈价必须低于止损价")
 
-            if "slPrice" in payload and new_sl is not None and (
+            if is_open and "slPrice" in payload and new_sl is not None and (
                 new_sl <= row["liq_price"] if row["side"] == "LONG" else new_sl >= row["liq_price"]
             ):
                 raise ValueError("止损价必须在强平前触发")
@@ -848,9 +1048,15 @@ class SimTradingStore:
                     ).fetchone()
                     if order_row is None or order_row["status"] != "PENDING":
                         continue
+                    is_stop = order_row["order_type"] == "STOP"
                     if time_ms <= order_row["created_at_ms"]:
-                        raise ValueError("限价成交时间必须晚于挂单时间")
-                    if (fill_price > order_row["limit_price"] if order_row["side"] == "LONG"
+                        raise ValueError("突破单成交时间必须晚于挂单时间" if is_stop else "限价成交时间必须晚于挂单时间")
+                    if is_stop:
+                        if order_row["side"] == "LONG" and fill_price < order_row["limit_price"]:
+                            raise ValueError("多单突破成交价不能低于触发价")
+                        if order_row["side"] == "SHORT" and fill_price > order_row["limit_price"]:
+                            raise ValueError("空单突破成交价不能高于触发价")
+                    elif (fill_price > order_row["limit_price"] if order_row["side"] == "LONG"
                             else fill_price < order_row["limit_price"]):
                         raise ValueError("成交价格不能劣于委托限价")
 
@@ -858,7 +1064,7 @@ class SimTradingStore:
                     leverage = float(order_row["leverage"])
                     notional = margin * leverage
                     quantity = _validate_positive_price(notional / fill_price, "成交数量")
-                    open_fee = notional * float(account["fee_maker"])
+                    open_fee = notional * float(account["fee_taker"] if is_stop else account["fee_maker"])
                     current_balance = float(account["balance"])
                     used_margin = float(
                         connection.execute(
@@ -879,6 +1085,23 @@ class SimTradingStore:
                     liq_price = _validate_positive_price(
                         compute_isolated_liq_price(order_row["side"], fill_price, leverage), "强平价"
                     )
+                    pos_sl = (
+                        float(order_row["sl_price"])
+                        if order_row["sl_price"] is not None
+                        else None
+                    )
+                    pos_risk = (
+                        float(order_row["risk_amount"])
+                        if order_row["risk_amount"] is not None
+                        else None
+                    )
+                    if pos_sl is not None and (
+                        pos_sl <= liq_price
+                        if order_row["side"] == "LONG"
+                        else pos_sl >= liq_price
+                    ):
+                        pos_sl = None
+                        pos_risk = None
                     pos_id = str(uuid.uuid4())
 
                     connection.execute(
@@ -891,18 +1114,21 @@ class SimTradingStore:
                            WHERE id = ?""",
                         (time_ms, pos_id, now, order_id),
                     )
+                    raw_order_qs = order_row["quote_source"] if "quote_source" in order_row.keys() else ""
+                    order_quote_source = _normalize_quote_source(order_row["market"], raw_order_qs)
                     connection.execute(
                         """INSERT INTO sim_positions (
-                               id, account_id, market, symbol, side, status, leverage,
+                               id, account_id, market, quote_source, symbol, side, status, leverage,
                                margin, initial_margin, quantity, initial_quantity,
                                entry_price, exit_price, tp_price, sl_price, liq_price,
                                open_fee, close_fee, realized_pnl, risk_amount,
                                close_reason, note, opened_at_ms, closed_at_ms, created_at, updated_at
-                           ) VALUES (?, ?, ?, ?, ?, 'OPEN', ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, 0.0, ?, ?, NULL, '', ?, NULL, ?, ?)""",
+                           ) VALUES (?, ?, ?, ?, ?, ?, 'OPEN', ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, 0.0, ?, ?, NULL, '', ?, NULL, ?, ?)""",
                         (
                             pos_id,
                             DEFAULT_ACCOUNT_ID,
                             order_row["market"],
+                            order_quote_source,
                             order_row["symbol"],
                             order_row["side"],
                             leverage,
@@ -912,18 +1138,24 @@ class SimTradingStore:
                             quantity,
                             fill_price,
                             order_row["tp_price"],
-                            order_row["sl_price"],
+                            pos_sl,
                             liq_price,
                             open_fee,
                             -open_fee,
-                            order_row["risk_amount"],
+                            pos_risk,
                             time_ms,
                             now,
                             now,
                         ),
                     )
                     self._record_snapshot(
-                        connection, time_ms, new_balance, new_balance, "LIMIT_FILL", pos_id, now
+                        connection,
+                        time_ms,
+                        new_balance,
+                        new_balance,
+                        "STOP_FILL" if is_stop else "LIMIT_FILL",
+                        pos_id,
+                        now,
                     )
                     account = connection.execute(
                         "SELECT * FROM sim_accounts WHERE id = ?", (DEFAULT_ACCOUNT_ID,)
@@ -1028,30 +1260,38 @@ class SimTradingStore:
             if save_mode == "archive_reset" and (open_positions or pending_orders) and not close_open_positions:
                 raise ValueError("存在未平仓位或挂单，请先平仓或勾选自动结算后再归档重置")
 
+            def _position_quote_keys(pos_row):
+                raw_qs = pos_row["quote_source"] if "quote_source" in pos_row.keys() else ""
+                qs = _normalize_quote_source(pos_row["market"], raw_qs)
+                scoped = f"{pos_row['market']}:{qs}:{pos_row['symbol']}"
+                legacy = f"{pos_row['market']}:{pos_row['symbol']}"
+                return qs, scoped, legacy, qs in {"bybit", "gate"}
+
+            def _lookup_mark(mapping: dict, scoped: str, legacy: str, allow_legacy: bool, default=None):
+                if scoped in mapping:
+                    return mapping[scoped]
+                if allow_legacy and legacy in mapping:
+                    return mapping[legacy]
+                return default
+
             quotes = {}
             for pos in open_positions:
-                key = f"{pos['market']}:{pos['symbol']}"
-                raw_mark = mark_prices.get(key)
+                _, scoped_key, legacy_key, allow_legacy = _position_quote_keys(pos)
+                raw_mark = _lookup_mark(mark_prices, scoped_key, legacy_key, allow_legacy)
                 if not _is_number(raw_mark) or raw_mark <= 0:
                     raise ValueError(f"缺少 {pos['symbol']} 的有效报价，请先打开对应品种回放")
-                quote_time = _validate_time_ms(mark_times.get(key, time_ms), default_now=False)
-                quotes[key] = (float(raw_mark), quote_time)
+                raw_time = _lookup_mark(mark_times, scoped_key, legacy_key, allow_legacy, time_ms)
+                quote_time = _validate_time_ms(raw_time, default_now=False)
+                quotes[scoped_key] = (float(raw_mark), quote_time)
                 if save_mode == "snapshot":
                     self._check_position_time(connection, pos, quote_time)
 
             if save_mode == "archive_reset":
                 for pos in open_positions:
-                    exit_price, quote_time = quotes[f"{pos['market']}:{pos['symbol']}"]
+                    _, scoped_key, _, _ = _position_quote_keys(pos)
+                    exit_price, quote_time = quotes[scoped_key]
                     account, _ = self._close_position_in_tx(
                         connection, account, pos, exit_price, 1.0, quote_time, "ARCHIVE_CLOSE"
-                    )
-                now_cancel = _now_iso()
-                for order in pending_orders:
-                    connection.execute(
-                        """UPDATE sim_orders
-                           SET status = 'CANCELLED', cancelled_at_ms = ?, updated_at = ?
-                           WHERE id = ?""",
-                        (time_ms, now_cancel, order["id"]),
                     )
 
             account = connection.execute(
@@ -1079,8 +1319,8 @@ class SimTradingStore:
             initial_balance = float(account["initial_balance"])
             unrealized_pnl = 0.0
             for pos in remaining_open_rows:
-                key = f"{pos['market']}:{pos['symbol']}"
-                mark, _ = quotes[key]
+                _, scoped_key, _, _ = _position_quote_keys(pos)
+                mark, _ = quotes[scoped_key]
                 qty = float(pos["quantity"])
                 entry = float(pos["entry_price"])
                 unrealized_pnl += (mark - entry) * qty if pos["side"] == "LONG" else (entry - mark) * qty

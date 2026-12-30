@@ -30,6 +30,7 @@ CREATE TABLE IF NOT EXISTS sim_positions (
     id TEXT PRIMARY KEY,
     account_id TEXT NOT NULL,
     market TEXT NOT NULL CHECK(market IN ('perpetual','cfd')),
+    quote_source TEXT NOT NULL DEFAULT '',
     symbol TEXT NOT NULL,
     side TEXT NOT NULL CHECK(side IN ('LONG','SHORT')),
     status TEXT NOT NULL CHECK(status IN ('OPEN','CLOSED','LIQUIDATED')),
@@ -60,6 +61,7 @@ CREATE TABLE IF NOT EXISTS sim_orders (
     id TEXT PRIMARY KEY,
     account_id TEXT NOT NULL,
     market TEXT NOT NULL CHECK(market IN ('perpetual','cfd')),
+    quote_source TEXT NOT NULL DEFAULT '',
     symbol TEXT NOT NULL,
     side TEXT NOT NULL CHECK(side IN ('LONG','SHORT')),
     order_type TEXT NOT NULL DEFAULT 'LIMIT',
@@ -418,6 +420,8 @@ def migrate_workspace_schema(connection, global_drawing_scope):
     _ensure_column(connection, "cfd_cache_ranges", "cache_version", "INTEGER NOT NULL DEFAULT 0")
     _ensure_column(connection, "position_fills", "order_id", "TEXT")
     _ensure_column(connection, "exchange_positions", "contract_size", "REAL")
+    _ensure_column(connection, "sim_positions", "quote_source", "TEXT NOT NULL DEFAULT ''")
+    _ensure_column(connection, "sim_orders", "quote_source", "TEXT NOT NULL DEFAULT ''")
 
     drawing_columns = _column_names(connection, "chart_drawings")
     expected_columns = {

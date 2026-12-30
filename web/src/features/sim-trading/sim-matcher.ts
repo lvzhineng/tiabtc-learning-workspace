@@ -2,19 +2,182 @@ import type { Candlestick } from '@/domain/candle';
 import type { ReviewTimeframe } from '@/domain/timeframe';
 import { timeframeMs } from '@/chart/chart-time';
 import { formatPrice } from '@/chart/chart-price';
-import { computeIsolatedLiqPrice } from './sim-math';
+import { computeIsolatedLiqPrice, normalizeSimQuoteSource } from './sim-math';
 import type {
+  SimEquityPoint,
   SimMarket,
   SimMatchNotification,
   SimOrder,
   SimPosition,
+  SimQuoteSource,
   SimSettleCloseReason,
   SimSettleEvent,
   SimSide,
 } from './sim-types';
 
+export function getLastPartialCloseTimes(
+  equityCurve: readonly SimEquityPoint[] | undefined
+): Map<string, number> {
+  const times = new Map<string, number>();
+  for (const point of equityCurve ?? []) {
+    if (point.refId && point.eventType === 'PARTIAL_CLOSE') {
+      times.set(point.refId, point.timeMs);
+    }
+  }
+  return times;
+}
+
+export interface AdvanceScopeSettlementParams {
+  settledByScope: Map<string, number>;
+  market: SimMarket;
+  quoteSource?: SimQuoteSource;
+  symbol: string;
+  timeframe: ReviewTimeframe;
+  replayCursorMs: number;
+  candles: readonly Candlestick[];
+  openPositions: readonly SimPosition[];
+  pendingOrders: readonly SimOrder[];
+  equityCurve?: readonly SimEquityPoint[];
+  mutationInFlight?: boolean;
+}
+
+/**
+ * Advances the per-scope settlement watermark (`${market}:${quoteSource}:${symbol}:${timeframe}`)
+ * and returns the revealed closed candles in `(prevSettledMs, effectiveCursorMs]` that must be
+ * matched. Preserves separate watermarks across quote sources and symbols so switching away,
+ * stepping replay forward, and switching back catches up every missed bar without dropping
+ * TP/SL/liquidation triggers.
+ */
+export function advanceScopeSettlementCursor({
+  settledByScope,
+  market,
+  quoteSource,
+  symbol,
+  timeframe,
+  replayCursorMs,
+  candles,
+  openPositions,
+  pendingOrders,
+  equityCurve,
+  mutationInFlight = false,
+}: AdvanceScopeSettlementParams): Candlestick[] {
+  if (!candles.length || !Number.isFinite(replayCursorMs)) return [];
+
+  const intervalMs = timeframeMs(timeframe);
+  const lastBar = candles[candles.length - 1];
+  const lastBarCloseMs = lastBar.timestampMs + intervalMs;
+  const activeSource = normalizeSimQuoteSource(market, quoteSource);
+  const scopePrefix = `${market}:${activeSource}:${symbol}:`;
+  const scopeKey = `${scopePrefix}${timeframe}`;
+
+  const matchesScope = (item: {
+    market: SimMarket;
+    quoteSource?: SimQuoteSource;
+    symbol: string;
+  }) =>
+    item.market === market &&
+    item.symbol === symbol &&
+    normalizeSimQuoteSource(item.market, item.quoteSource) === activeSource;
+
+  const partialTimes = getLastPartialCloseTimes(equityCurve);
+  let earliestActiveMs: number | null = null;
+  const considerActive = (ts: number) => {
+    if (!Number.isFinite(ts)) return;
+    if (earliestActiveMs == null || ts < earliestActiveMs) {
+      earliestActiveMs = ts;
+    }
+  };
+  for (const pos of openPositions) {
+    if (pos.status === 'OPEN' && matchesScope(pos)) {
+      considerActive(partialTimes.get(pos.id) ?? pos.openedAtMs);
+    }
+  }
+  for (const ord of pendingOrders) {
+    if (ord.status === 'PENDING' && matchesScope(ord)) {
+      considerActive(ord.createdAtMs);
+    }
+  }
+
+  // Always derive the baseline watermark from the highest settled timestamp across
+  // all timeframes of the exact same (market, quoteSource, symbol) so round-trip
+  // timeframe switches never replay already-settled bars against an updated SL/TP,
+  // and rewinds clamp higher-watermark sibling timeframes as well.
+  let prev: number | undefined;
+  for (const [k, ts] of settledByScope.entries()) {
+    if (k.startsWith(scopePrefix)) {
+      if (prev === undefined || ts > prev) {
+        prev = ts;
+      }
+    }
+  }
+
+  // Rewind or reset replay to an earlier cursor: reset this scope & instrument watermark.
+  if (prev !== undefined && replayCursorMs < prev) {
+    settledByScope.set(scopeKey, replayCursorMs);
+    for (const [k, ts] of settledByScope.entries()) {
+      if (k.startsWith(scopePrefix) && ts > replayCursorMs) {
+        settledByScope.set(k, replayCursorMs);
+      }
+    }
+    return [];
+  }
+
+  const effectiveCursorMs = Math.min(replayCursorMs, lastBarCloseMs);
+
+  let end = candles.length;
+  while (end > 0 && candles[end - 1].timestampMs + intervalMs > effectiveCursorMs) {
+    end -= 1;
+  }
+
+  if (prev === undefined) {
+    if (earliestActiveMs == null) {
+      if (end > 0) {
+        settledByScope.set(scopeKey, candles[end - 1].timestampMs + intervalMs);
+      }
+      return [];
+    }
+    if (replayCursorMs <= earliestActiveMs) {
+      settledByScope.set(scopeKey, replayCursorMs);
+      return [];
+    }
+    if (effectiveCursorMs <= earliestActiveMs) {
+      return [];
+    }
+    prev = earliestActiveMs;
+  } else {
+    if (replayCursorMs === prev) {
+      settledByScope.set(scopeKey, prev);
+      return [];
+    }
+    if (effectiveCursorMs <= prev) {
+      return [];
+    }
+  }
+
+  const settleAfterMs =
+    earliestActiveMs != null && !mutationInFlight
+      ? Math.max(prev, earliestActiveMs)
+      : prev;
+
+  let start = end;
+  while (start > 0 && candles[start - 1].timestampMs + intervalMs > settleAfterMs) {
+    start -= 1;
+  }
+  if (start === end) {
+    return [];
+  }
+
+  settledByScope.set(scopeKey, candles[end - 1].timestampMs + intervalMs);
+
+  if (earliestActiveMs == null && !mutationInFlight) {
+    return [];
+  }
+  return candles.slice(start, end);
+}
+
 export interface MatchSimEventsParams {
   market: SimMarket;
+  quoteSource?: SimQuoteSource;
   symbol: string;
   candles: readonly Candlestick[];
   openPositions: readonly SimPosition[];
@@ -62,7 +225,8 @@ function closeReasonMeta(reason: SimSettleCloseReason): {
 function evaluatePositionExitOnCandle(
   pos: ActivePositionTrack,
   candle: Candlestick,
-  isSameBarFill: boolean
+  isSameBarFill: boolean,
+  isSameBarStopFill = false
 ): { closeReason: SimSettleCloseReason; exitPrice: number } | null {
   const long = pos.side === 'LONG';
   const { tpPrice, slPrice, liqPrice } = pos;
@@ -72,8 +236,10 @@ function evaluatePositionExitOnCandle(
   const start = isSameBarFill || midBar ? pos.entryPrice : candle.open;
   const adverse = midBar ? candle.close : long ? candle.low : candle.high;
   const favorable = midBar ? candle.close : long ? candle.high : candle.low;
-  const crossesLoss = (price: number, level: number) => long ? price <= level : price >= level;
-  const crossesProfit = (price: number, level: number) => long ? price >= level : price <= level;
+  const crossesLoss = (price: number, level: number) =>
+    long ? price <= level : price >= level;
+  const crossesProfit = (price: number, level: number) =>
+    long ? price >= level : price <= level;
   const hitSL = slPrice != null && crossesLoss(adverse, slPrice);
   const hitTP = tpPrice != null && crossesProfit(favorable, tpPrice);
   const hitLiq = liqPrice > 0 && crossesLoss(adverse, liqPrice);
@@ -96,7 +262,15 @@ function evaluatePositionExitOnCandle(
     };
   }
   // For an intrabar limit fill the favorable wick could have come first.
-  if (hitTP && (!isSameBarFill || start === candle.open || crossesProfit(candle.close, tpPrice))) {
+  // For a stop breakout fill, price started before the trigger so any wick past TP
+  // must have crossed the trigger first.
+  if (
+    hitTP &&
+    (!isSameBarFill ||
+      isSameBarStopFill ||
+      start === candle.open ||
+      crossesProfit(candle.close, tpPrice))
+  ) {
     return { closeReason: 'TP', exitPrice: tpPrice };
   }
   return null;
@@ -104,6 +278,7 @@ function evaluatePositionExitOnCandle(
 
 export function matchSimEventsForCandles({
   market,
+  quoteSource,
   symbol,
   candles,
   openPositions,
@@ -115,6 +290,8 @@ export function matchSimEventsForCandles({
     return { events: [], notifications: [] };
   }
 
+  const activeSource = normalizeSimQuoteSource(market, quoteSource);
+
   const sortedCandles =
     candles.length <= 1
       ? candles
@@ -124,13 +301,17 @@ export function matchSimEventsForCandles({
     (order) =>
       order.status === 'PENDING' &&
       order.market === market &&
-      order.symbol === symbol
+      order.symbol === symbol &&
+      normalizeSimQuoteSource(order.market, order.quoteSource) === activeSource
   );
 
   const activePositions: ActivePositionTrack[] = openPositions
     .filter(
       (pos) =>
-        pos.status === 'OPEN' && pos.market === market && pos.symbol === symbol
+        pos.status === 'OPEN' &&
+        pos.market === market &&
+        pos.symbol === symbol &&
+        normalizeSimQuoteSource(pos.market, pos.quoteSource) === activeSource
     )
     .map((pos) => ({
       id: pos.id,
@@ -157,17 +338,37 @@ export function matchSimEventsForCandles({
         : timeframeMs(timeframe ?? candle.interval);
     const barCloseMs = candle.timestampMs + barDurationMs;
 
-    // Step 1: Check PENDING limit orders created strictly before this bar closed
-    // (createdAtMs < barCloseMs). An order created at the previous bar's close
-    // (barOpenMs) or mid-bar during a partial higher-TF candle is evaluated;
-    // an order created AFTER this bar closed (createdAtMs >= barCloseMs) is skipped.
+    // Step 1: Check PENDING limit / stop orders created strictly before this bar closed
     for (let i = activePending.length - 1; i >= 0; i -= 1) {
       const order = activePending[i];
       if (order.createdAtMs >= barCloseMs) continue;
 
+      const isStopOrder = order.orderType === 'STOP';
+      const isMidBarOrder = order.createdAtMs > candle.timestampMs;
       let fillPrice: number | null = null;
-      if (order.createdAtMs > candle.timestampMs) {
-        if (order.side === 'LONG' ? candle.close <= order.limitPrice : candle.close >= order.limitPrice) {
+
+      if (isStopOrder) {
+        if (isMidBarOrder) {
+          if (
+            order.side === 'LONG'
+              ? candle.close >= order.limitPrice
+              : candle.close <= order.limitPrice
+          ) {
+            fillPrice = order.limitPrice;
+          }
+        } else if (order.side === 'LONG' && candle.high >= order.limitPrice) {
+          fillPrice =
+            candle.open >= order.limitPrice ? candle.open : order.limitPrice;
+        } else if (order.side === 'SHORT' && candle.low <= order.limitPrice) {
+          fillPrice =
+            candle.open <= order.limitPrice ? candle.open : order.limitPrice;
+        }
+      } else if (isMidBarOrder) {
+        if (
+          order.side === 'LONG'
+            ? candle.close <= order.limitPrice
+            : candle.close >= order.limitPrice
+        ) {
           fillPrice = order.limitPrice;
         }
       } else if (order.side === 'LONG' && candle.low <= order.limitPrice) {
@@ -188,20 +389,36 @@ export function matchSimEventsForCandles({
       });
       notifications.push({
         type: 'info',
-        message: `${symbol} 限价${sideLabel(order.side)}已成交 @ ${formatPrice(fillPrice)}`,
+        message: isStopOrder
+          ? `${symbol} 突破${sideLabel(order.side)}已触发成交 @ ${formatPrice(fillPrice)}`
+          : `${symbol} 限价${sideLabel(order.side)}已成交 @ ${formatPrice(fillPrice)}`,
         timeMs: barCloseMs,
         eventType: 'FILL_ORDER',
         refId: order.id,
       });
+
+      const nextLiqPrice = computeIsolatedLiqPrice(
+        order.side,
+        fillPrice,
+        order.leverage
+      );
+      const effectiveSlPrice =
+        order.slPrice != null &&
+        nextLiqPrice > 0 &&
+        (order.side === 'LONG'
+          ? order.slPrice <= nextLiqPrice
+          : order.slPrice >= nextLiqPrice)
+          ? null
+          : order.slPrice;
 
       const syntheticPos: ActivePositionTrack = {
         id: `order:${order.id}`,
         orderId: order.id,
         side: order.side,
         entryPrice: fillPrice,
-        liqPrice: computeIsolatedLiqPrice(order.side, fillPrice, order.leverage),
+        liqPrice: nextLiqPrice,
         tpPrice: order.tpPrice,
-        slPrice: order.slPrice,
+        slPrice: effectiveSlPrice,
         openedAtMs: barCloseMs,
       };
 
@@ -210,10 +427,11 @@ export function matchSimEventsForCandles({
       // Immediately check liquidation / SL / TP on the same candle
       const immediateExit = evaluatePositionExitOnCandle(
         syntheticPos,
-        order.createdAtMs > candle.timestampMs
+        isMidBarOrder
           ? { ...candle, open: fillPrice, high: candle.close, low: candle.close }
           : candle,
-        true
+        true,
+        isStopOrder && !isMidBarOrder
       );
       if (immediateExit) {
         events.push({

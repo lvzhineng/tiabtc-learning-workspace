@@ -1,5 +1,5 @@
 import type { TradingSession } from '@/chart/trading-sessions';
-import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ChartView, toBar, type LogicalRange } from './chart-view';
 import type { SystemMarker } from './system-marker';
 import type { Candlestick } from '@/domain/candle';
@@ -24,8 +24,16 @@ import type { DrawingWorkspace } from '@/features/review-workspace/useDrawingWor
 import type { IndicatorScope } from './ema-preferences';
 import { previousDayLevels } from './PreviousDayRangePrimitive';
 import { QuickDrawingBar } from './QuickDrawingBar';
+import type {
+  SimChartInteraction,
+  SimQuickOrderConfig,
+} from '@/features/sim-trading/sim-types';
+import { SimPositionOverlay } from './SimPositionOverlay';
+import { SimPriceAxisMenu } from './SimPriceAxisMenu';
 import { readLocalUiState, storedBoolean, writeLocalUiState } from '@/ui/persistence/local-ui-state';
 import '@/styles/chart-canvas.css';
+
+export type { SimChartInteraction, SimQuickOrderConfig };
 
 interface ChartCanvasProps {
   toolbarStart?: React.ReactNode;
@@ -50,6 +58,7 @@ interface ChartCanvasProps {
   simLevels?: ChartPriceLevel[];
   simMarkers?: SystemMarker[];
   simPricePoints?: TradePricePoint[];
+  simInteraction?: SimChartInteraction | null;
   onCrosshairMove?: (candle: Candlestick | null) => void;
   onDoubleClickTime?: (timestampMs: number) => void;
   onViewportAnchorChange?: (
@@ -172,6 +181,7 @@ export const ChartCanvas = memo(function ChartCanvas({
   simLevels,
   simMarkers,
   simPricePoints,
+  simInteraction,
   onCrosshairMove,
   onDoubleClickTime,
   onViewportAnchorChange,
@@ -204,6 +214,7 @@ export const ChartCanvas = memo(function ChartCanvas({
   const prevLastTimestampRef = useRef<number | null>(null);
   const prevCandlesRef = useRef<Candlestick[]>([]);
   const prevSeriesKeyRef = useRef<string>('');
+  const prevFocusRevisionRef = useRef(focusRevision);
   const pendingViewportResetRef = useRef(false);
   const switchViewRef = useRef<{ time: number; ratio: number; span: number } | null>(null);
   const rangeBeforeDataUpdateRef = useRef<LogicalRange | null>(null);
@@ -216,6 +227,8 @@ export const ChartCanvas = memo(function ChartCanvas({
   const onLoadLaterRef = useRef(onLoadLater);
   const onDoubleClickTimeRef = useRef(onDoubleClickTime);
   const onViewportAnchorChangeRef = useRef(onViewportAnchorChange);
+  const simInteractionRef = useRef(simInteraction);
+  const priceAxisMenuSeqRef = useRef(0);
   const intervalRef = useRef(interval);
   const lastAppliedFocusKeyRef = useRef<string | null>(null);
   const lastNotifiedViewportAnchorRef = useRef<number | null>(null);
@@ -223,6 +236,12 @@ export const ChartCanvas = memo(function ChartCanvas({
   const focusTimeMsRef = useRef(focusTimeMs);
   const focusRangeMsRef = useRef(focusRangeMs);
   const [chartReady, setChartReady] = useState(false);
+  const [priceAxisMenu, setPriceAxisMenu] = useState<{
+    price: number;
+    anchorX: number;
+    anchorY: number;
+    rev: number;
+  } | null>(null);
   const [quickBarShown, setQuickBarShown] = useState<boolean>(() =>
     storedBoolean(readLocalUiState('tiabtc-drawing-quickbar-v1').shown, true)
   );
@@ -241,6 +260,24 @@ export const ChartCanvas = memo(function ChartCanvas({
 
   focusTimeMsRef.current = focusTimeMs;
   focusRangeMsRef.current = focusRangeMs;
+  simInteractionRef.current = simInteraction;
+
+  const hasQuickOrder = Boolean(simInteraction?.quickOrder);
+  const handleClosePriceAxisMenu = useCallback(() => {
+    setPriceAxisMenu(null);
+  }, []);
+
+  useEffect(() => {
+    if (!chartReady || !chartRef.current) return;
+    chartRef.current.setPriceAxisAddButton(hasQuickOrder);
+    if (!hasQuickOrder) {
+      setPriceAxisMenu(null);
+    }
+  }, [chartReady, hasQuickOrder]);
+
+  useEffect(() => {
+    setPriceAxisMenu(null);
+  }, [symbol, interval, viewportContextKey]);
 
   useEffect(() => {
     isFetchingLaterRef.current = isLoadingLater;
@@ -322,6 +359,23 @@ export const ChartCanvas = memo(function ChartCanvas({
       scheduleCrosshairNotification(found?.timestampMs === time ? found : null);
     });
     chart.engine.on('crosshairLeave', () => scheduleCrosshairNotification(null));
+    chart.engine.on('priceAxisAdd', ({ payload }) => {
+      const interaction = simInteractionRef.current;
+      if (!interaction?.quickOrder) return;
+      const rawPrice = chart.coordinateToPrice(payload.y);
+      const basePrice =
+        rawPrice !== null && Number.isFinite(rawPrice) && rawPrice > 0
+          ? rawPrice
+          : payload.price;
+      if (!Number.isFinite(basePrice) || basePrice <= 0) return;
+      priceAxisMenuSeqRef.current += 1;
+      setPriceAxisMenu({
+        price: basePrice,
+        anchorX: payload.x,
+        anchorY: payload.y,
+        rev: priceAxisMenuSeqRef.current,
+      });
+    });
 
     let pendingBoundaryRange: LogicalRange | null = null;
     let boundaryLoadTimer: number | null = null;
@@ -400,7 +454,7 @@ export const ChartCanvas = memo(function ChartCanvas({
     };
     const handleDoubleClick = (event: MouseEvent) => {
       if (chart.engine.getDrawingTool() || chart.engine.getSelectedDrawingId() ||
-          (event.target instanceof Element && event.target.closest('button,input,textarea,select,[contenteditable],.tcw-indicator-legend,.tcw-ind-legend,.chart-readout-bar,.free-replay-floating,.quick-drawing-bar'))) return;
+          (event.target instanceof Element && event.target.closest('button,input,textarea,select,[contenteditable],.tcw-indicator-legend,.tcw-ind-legend,.chart-readout-bar,.free-replay-floating,.quick-drawing-bar,.sim-overlay-interactive,.sim-price-axis-menu'))) return;
       const containerBounds = plot.getBoundingClientRect();
       const y = event.clientY - containerBounds.top;
       if (y < 0 || y >= chart.paneSize().height) return;
@@ -409,7 +463,10 @@ export const ChartCanvas = memo(function ChartCanvas({
       // a time-axis surface.  In particular, its double-click auto-scale
       // gesture must not be interpreted as a double-click on the right-side
       // whitespace used for replay positioning.
-      if (chartCoordinateX < 0 || chartCoordinateX >= chart.width()) {
+      const rightEdgeLimit = simInteractionRef.current?.quickOrder
+        ? Math.max(0, chart.width() - 20)
+        : chart.width();
+      if (chartCoordinateX < 0 || chartCoordinateX >= rightEdgeLimit) {
         return;
       }
 
@@ -498,12 +555,17 @@ export const ChartCanvas = memo(function ChartCanvas({
 
     const seriesKey = `${symbol}:${interval}:${viewportContextKey}`;
     const isSeriesContextChange = prevSeriesKeyRef.current !== seriesKey;
+    const focusRevisionChanged = focusRevision !== prevFocusRevisionRef.current;
+    prevFocusRevisionRef.current = focusRevision;
+    if (focusRevisionChanged) {
+      switchViewRef.current = null;
+    }
     if (isSeriesContextChange) {
       const previous = prevCandlesRef.current;
       const range = rangeBeforeDataUpdateRef.current;
       const target = focusTimeMsRef.current;
       const sameSymbol = prevSeriesKeyRef.current.startsWith(symbol + ':');
-      if (!sameSymbol || focusRangeMsRef.current || target === null) switchViewRef.current = null;
+      if (!sameSymbol || focusRevisionChanged || focusRangeMsRef.current || target === null) switchViewRef.current = null;
       else if (range && previous.length && range.to > range.from) {
         const span = range.to - range.from;
         let index = findNearestCandleIndex(previous, target);
@@ -874,6 +936,25 @@ export const ChartCanvas = memo(function ChartCanvas({
             )}
           {(referenceDrawings?.length || entryMarker || exitMarkers?.length) ? (
             <TradePlanOverlay chart={chartRef.current} levels={referenceDrawings} entry={entryMarker} exits={exitMarkers} />
+          ) : null}
+          {simInteraction ? (
+            <SimPositionOverlay
+              chart={chartRef.current}
+              interaction={simInteraction}
+              themeMode={themeMode}
+            />
+          ) : null}
+          {priceAxisMenu && simInteraction?.quickOrder ? (
+            <SimPriceAxisMenu
+              key={priceAxisMenu.rev}
+              chart={chartRef.current}
+              price={priceAxisMenu.price}
+              anchorX={priceAxisMenu.anchorX}
+              anchorY={priceAxisMenu.anchorY}
+              interaction={simInteraction}
+              themeMode={themeMode}
+              onClose={handleClosePriceAxisMenu}
+            />
           ) : null}
         </>, chartRef.current.plot)}
       </div>

@@ -134,6 +134,7 @@ export class ChartView {
         'menu.chart.timezone': false, 'sidebar.stayInDrawing': false,
         tradeButtons: false, orderTicket: false, bracketOrders: false, shareView: false,
         'menu.chart.order': false, 'menu.drawing.order': false, 'menu.chart.orderTicket': false,
+        'menu.priceAxisAdd': false,
         commandPalette: false, 'toolbar.screenshot': false, favoritesBar: false,
       },
       chartTypes: ['candlestick', 'hollowCandle', 'bar', 'line', 'area', 'heikinAshi', 'baseline', 'stepLine'],
@@ -144,6 +145,7 @@ export class ChartView {
           ? formatChartTime(ms, this.interval) : formatChartTickTime(ms, this.interval),
         features: {
           trading: false, tradingContextMenu: false, alerts: false, barCountdown: false,
+          priceAxisAddButton: false,
           crosshairTooltip: false, grid: true, volume, legend: false, watermark: false, sessionBreaks: false,
         },
       },
@@ -217,6 +219,10 @@ export class ChartView {
   setBarCount(config: BarCountConfig | null) {
     this.barCountConfig = config;
     this.engine.requestRender();
+  }
+
+  setPriceAxisAddButton(visible: boolean) {
+    this.engine.setPriceAxisAddButton(visible);
   }
 
   private render(ctx: CanvasRenderingContext2D, context: OverlayRenderContext) {

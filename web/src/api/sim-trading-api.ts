@@ -2,7 +2,9 @@ import { requestJson } from '@/api/http';
 import type {
   SimClosePositionPayload,
   SimDeleteRecordResponse,
+  SimModifyOrderPayload,
   SimModifyPositionPayload,
+  SimOrderMutationResponse,
   SimPlaceOrderPayload,
   SimPlaceOrderResponse,
   SimPositionMutationResponse,
@@ -41,6 +43,19 @@ export function placeSimOrder(
     method: 'POST',
     body: JSON.stringify(payload),
   });
+}
+
+export function modifySimOrder(
+  orderId: string,
+  payload: SimModifyOrderPayload
+): Promise<SimOrderMutationResponse> {
+  return requestJson<SimOrderMutationResponse>(
+    `${SIM_API_BASE}/orders/${encodeURIComponent(orderId)}/modify`,
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }
+  );
 }
 
 export function cancelSimOrder(orderId: string): Promise<SimStateEnvelope> {

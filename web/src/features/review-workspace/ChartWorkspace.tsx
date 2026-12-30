@@ -12,7 +12,7 @@ import type { PerpetualSymbolSearchItem } from '@/api/market-api';
 import { ChartCanvas } from '@/chart/ChartCanvas';
 import { lowerBoundCandle } from '@/chart/candle-retention';
 import { CfdSymbolPicker } from './CfdSymbolPicker';
-import { candlePricePrecision } from '@/chart/chart-price';
+import { candlePricePrecision, formatPrice } from '@/chart/chart-price';
 import { computeReadoutInfo, type ReadoutInfo } from '@/chart/candlestick-readout';
 import { FreeReplayPanel } from '@/features/replay/FreeReplayPanel';
 import { RandomReplayControl } from '@/features/replay/RandomReplayControl';
@@ -35,9 +35,23 @@ import {
   writeLocalUiState,
 } from '@/ui/persistence/local-ui-state';
 import { useSimTrading } from '@/features/sim-trading/useSimTrading';
-import { buildSimChartOverlay } from '@/features/sim-trading/sim-math';
-import type { SimOrderType } from '@/features/sim-trading/sim-types';
-import { SimTradingPanel, type SimSizingMode } from '@/features/sim-trading/SimTradingPanel';
+import {
+  buildSimChartOverlay,
+  normalizeSimQuoteSource,
+  simMarkKey,
+} from '@/features/sim-trading/sim-math';
+import type {
+  SimChartInteraction,
+  SimOrderDraft,
+  SimOrderType,
+  SimQuoteSource,
+  SimSide,
+} from '@/features/sim-trading/sim-types';
+import {
+  SimTradingPanel,
+  type SimPrefillRequest,
+  type SimSizingMode,
+} from '@/features/sim-trading/SimTradingPanel';
 import { SimTradingDrawer, type SimDrawerTab, type SimNavigateTarget } from '@/features/sim-trading/SimTradingDrawer';
 import { SimSaveRecordModal } from '@/features/sim-trading/SimSaveRecordModal';
 import { toast } from '@/ui/feedback/toast';
@@ -46,6 +60,7 @@ import {
   ChevronDown,
   Copy,
   Download,
+  PanelRightOpen,
   RefreshCw,
   Search,
   Video,
@@ -111,11 +126,19 @@ export function ChartWorkspace({
         'records',
       ]) as SimDrawerTab,
       drawerHeight: storedInteger(stored.drawerHeight, 236, 170, 520),
-      leverage: storedInteger(stored.leverage, 10, 1, 50),
-      orderType: storedString(stored.orderType, 'MARKET', ['MARKET', 'LIMIT']) as SimOrderType,
+      leverage: storedInteger(stored.leverage, 10, 1, 100),
+      hasStoredLeverage: stored.leverage !== undefined,
+      orderType: storedString(stored.orderType, 'MARKET', ['MARKET', 'LIMIT', 'STOP']) as SimOrderType,
       sizingMode: storedString(stored.sizingMode, 'margin', ['margin', 'risk']) as SimSizingMode,
+      quickMargin:
+        typeof stored.quickMargin === 'number' &&
+        Number.isFinite(stored.quickMargin) &&
+        stored.quickMargin > 0
+          ? stored.quickMargin
+          : 500,
     };
   });
+  const userEditedLeverageRef = useRef(initialSimPrefs.hasStoredLeverage);
   const [simOpen, setSimOpen] = useState(initialSimPrefs.simOpen);
   const [rightPanelOpen, setRightPanelOpen] = useState(initialSimPrefs.rightPanelOpen);
   const [drawerOpen, setDrawerOpen] = useState(initialSimPrefs.drawerOpen);
@@ -124,8 +147,29 @@ export function ChartWorkspace({
   const [simLeverage, setSimLeverage] = useState(initialSimPrefs.leverage);
   const [simOrderType, setSimOrderType] = useState<SimOrderType>(initialSimPrefs.orderType);
   const [simSizingMode, setSimSizingMode] = useState<SimSizingMode>(initialSimPrefs.sizingMode);
+  const [simQuickMargin, setSimQuickMargin] = useState<number>(initialSimPrefs.quickMargin);
+  const prefillRevRef = useRef(0);
+  const [prefillRequest, setPrefillRequest] = useState<SimPrefillRequest | null>(null);
   const [showSaveRecordModal, setShowSaveRecordModal] = useState(false);
   const [overlayInspectedRecord, setOverlayInspectedRecord] = useState(true);
+  const [simDraft, setSimDraft] = useState<SimOrderDraft | null>(null);
+
+  const handleSimLeverageChange = useCallback((next: number) => {
+    userEditedLeverageRef.current = true;
+    setSimLeverage(Math.max(1, Math.min(100, Math.round(next))));
+  }, []);
+
+  const handleDefaultLeverageSync = useCallback(
+    (defaultLeverage: number, reason: 'load' | 'reset' | 'settings') => {
+      const clamped = Math.max(1, Math.min(100, Math.round(defaultLeverage)));
+      if (reason === 'load' && userEditedLeverageRef.current) return;
+      if (reason === 'reset') {
+        userEditedLeverageRef.current = false;
+      }
+      setSimLeverage(clamped);
+    },
+    []
+  );
 
   useEffect(() => {
     writeLocalUiState(SIM_UI_STORAGE_KEY, {
@@ -137,8 +181,19 @@ export function ChartWorkspace({
       leverage: simLeverage,
       orderType: simOrderType,
       sizingMode: simSizingMode,
+      ...(simQuickMargin > 0 ? { quickMargin: simQuickMargin } : {}),
     });
-  }, [simOpen, rightPanelOpen, drawerOpen, drawerTab, drawerHeight, simLeverage, simOrderType, simSizingMode]);
+  }, [
+    simOpen,
+    rightPanelOpen,
+    drawerOpen,
+    drawerTab,
+    drawerHeight,
+    simLeverage,
+    simOrderType,
+    simSizingMode,
+    simQuickMargin,
+  ]);
 
   useEffect(() => {
     workspaceRootRef.current?.toggleAttribute('inert', archiveBusy);
@@ -182,9 +237,9 @@ export function ChartWorkspace({
     else setPreferredCfdSource(source);
   }, [effectiveCfdSource, tradeSetup, onChangeTradeSetup, setPreferredCfdSource]);
   const waitingForExnessCatalog = Boolean(isCfd && catalogLoading && !exnessConfigured);
+  const activeQuoteSource: SimQuoteSource = isCfd ? effectiveCfdSource : 'bybit';
 
-  // Existing CFD simulation rows identify Gate symbols, not an Exness account or quote feed.
-  const simEnabled = !tradeSetup && !waitingForExnessCatalog && effectiveCfdSource !== 'exness';
+  const simEnabled = !tradeSetup && !waitingForExnessCatalog;
   const simActive = simEnabled && simOpen;
   const isSimPanelVisible = simActive && rightPanelOpen;
   useEffect(() => {
@@ -471,6 +526,7 @@ export function ChartWorkspace({
 
   const sim = useSimTrading({
     market,
+    quoteSource: activeQuoteSource,
     symbol: activeSymbol,
     timeframe: activeTimeframe,
     visibleCandles: revealedCandles,
@@ -480,6 +536,7 @@ export function ChartWorkspace({
     enabled: simEnabled,
     panelOpen: simActive,
     pricePrecision: displayedPricePrecision,
+    onDefaultLeverageSync: handleDefaultLeverageSync,
   });
 
   minBackstepTimeMsRef.current = simEnabled && sim.busy && replayState.status !== 'idle'
@@ -500,6 +557,7 @@ export function ChartWorkspace({
       const symbolCandles = visibleCandles.filter((bar) => bar.symbol === activeSymbol);
       return buildSimChartOverlay({
         market,
+        quoteSource: activeQuoteSource,
         symbol: activeSymbol,
         candles: symbolCandles,
         timeframe: activeTimeframe,
@@ -519,11 +577,243 @@ export function ChartWorkspace({
     sim.overlay,
     overlayInspectedRecord,
     market,
+    activeQuoteSource,
     activeSymbol,
     visibleCandles,
     activeTimeframe,
     replayState,
     displayedPricePrecision,
+  ]);
+
+  const handleInteractiveUpdateTpSl = useCallback(
+    async (
+      positionId: string,
+      patch: { tpPrice?: number | null; slPrice?: number | null }
+    ) => {
+      await sim.modifyPosition(positionId, patch);
+    },
+    [sim.modifyPosition]
+  );
+
+  const handleInteractiveClosePosition = useCallback(
+    async (positionId: string) => {
+      await sim.closePosition(positionId, { ratio: 1 });
+    },
+    [sim.closePosition]
+  );
+
+  const handleInteractiveUpdateOrder = useCallback(
+    async (
+      orderId: string,
+      patch: { limitPrice?: number; tpPrice?: number | null; slPrice?: number | null }
+    ) => {
+      await sim.modifyOrder(orderId, patch);
+    },
+    [sim.modifyOrder]
+  );
+
+  const handleInteractiveCancelOrder = useCallback(
+    async (orderId: string) => {
+      await sim.cancelOrder(orderId);
+    },
+    [sim.cancelOrder]
+  );
+
+  useEffect(() => {
+    setPrefillRequest(null);
+  }, [market, activeQuoteSource, activeSymbol]);
+
+  useEffect(() => {
+    if (replayState.status === 'idle') {
+      setPrefillRequest(null);
+    }
+  }, [replayState.status]);
+
+  const handleConsumePrefill = useCallback(() => {
+    setPrefillRequest(null);
+  }, []);
+
+  const handleQuickPlaceOrder = useCallback(
+    async (input: {
+      side: SimSide;
+      orderType: SimOrderType;
+      price: number;
+    }) => {
+      if (replayState.status === 'idle' || sim.currentMarkPrice == null) {
+        toast.info('请先进入自由回放后再快捷下单');
+        return;
+      }
+      if (!Number.isFinite(simQuickMargin) || simQuickMargin <= 0) {
+        toast.error('请先在右侧面板设置有效的下单保证金');
+        setRightPanelOpen(true);
+        return;
+      }
+      const targetPrice =
+        input.orderType === 'MARKET' ? sim.currentMarkPrice : input.price;
+      await sim.placeOrder({
+        side: input.side,
+        orderType: input.orderType,
+        leverage: simLeverage,
+        margin: simQuickMargin,
+        ...(input.orderType === 'MARKET'
+          ? { price: targetPrice }
+          : { limitPrice: targetPrice }),
+        ...(input.orderType === 'STOP'
+          ? { markPrice: sim.currentMarkPrice }
+          : {}),
+      });
+      const priceStr = formatPrice(targetPrice, displayedPricePrecision);
+      const actionLabel =
+        input.orderType === 'MARKET'
+          ? input.side === 'LONG'
+            ? '已市价做多'
+            : '已市价做空'
+          : input.orderType === 'STOP'
+            ? input.side === 'LONG'
+              ? '已挂买入突破'
+              : '已挂卖出突破'
+            : input.side === 'LONG'
+              ? '已挂买入限价'
+              : '已挂卖出限价';
+      toast.success(`${actionLabel} ${activeSymbol} @ ${priceStr}`);
+    },
+    [
+      replayState.status,
+      sim.currentMarkPrice,
+      sim.placeOrder,
+      simQuickMargin,
+      simLeverage,
+      displayedPricePrecision,
+      activeSymbol,
+    ]
+  );
+
+  const handlePrefillOrder = useCallback(
+    (input: {
+      side: SimSide;
+      orderType: 'LIMIT' | 'STOP';
+      price: number;
+    }) => {
+      setSimOrderType(input.orderType);
+      setRightPanelOpen(true);
+      prefillRevRef.current += 1;
+      setPrefillRequest({
+        side: input.side,
+        orderType: input.orderType,
+        price: input.price,
+        rev: prefillRevRef.current,
+      });
+    },
+    []
+  );
+
+  const simChartInteraction = useMemo<SimChartInteraction | null>(() => {
+    if (
+      !simActive ||
+      !sim.state ||
+      (sim.inspectedRecord != null && overlayInspectedRecord)
+    ) {
+      return null;
+    }
+    const maxVisibleTimeMs =
+      replayState.status !== 'idle' ? replayState.cursorTimeMs : Infinity;
+    const matchesScope = (item: {
+      market: 'perpetual' | 'cfd';
+      quoteSource?: SimQuoteSource;
+      symbol: string;
+    }) =>
+      item.market === market &&
+      item.symbol === activeSymbol &&
+      normalizeSimQuoteSource(item.market, item.quoteSource) === activeQuoteSource;
+
+    const positions = sim.state.openPositions
+      .filter((pos) => matchesScope(pos) && pos.openedAtMs <= maxVisibleTimeMs)
+      .map((pos) => ({
+        id: pos.id,
+        side: pos.side,
+        leverage: pos.leverage,
+        entryPrice: pos.entryPrice,
+        quantity: pos.quantity,
+        margin: pos.margin,
+        tpPrice: pos.tpPrice,
+        slPrice: pos.slPrice,
+        liqPrice: pos.liqPrice,
+        openFee: pos.openFee,
+        riskAmount: pos.riskAmount,
+        openedAtMs: pos.openedAtMs,
+        realizedPnl: pos.realizedPnl,
+      }));
+
+    const orders = sim.state.pendingOrders
+      .filter((ord) => matchesScope(ord) && ord.createdAtMs <= maxVisibleTimeMs)
+      .map((ord) => ({
+        id: ord.id,
+        side: ord.side,
+        orderType: (ord.orderType === 'STOP' ? 'STOP' : 'LIMIT') as 'LIMIT' | 'STOP',
+        leverage: ord.leverage,
+        limitPrice: ord.limitPrice,
+        quantity: ord.quantity,
+        margin: ord.margin,
+        tpPrice: ord.tpPrice,
+        slPrice: ord.slPrice,
+        createdAtMs: ord.createdAtMs,
+      }));
+
+    const scopeMarkKey = simMarkKey(market, activeSymbol, activeQuoteSource);
+    const effectiveMarkPrice =
+      sim.currentMarkPrice ?? sim.markPricesByKey[scopeMarkKey] ?? null;
+
+    return {
+      positions,
+      orders,
+      draft: replayState.status !== 'idle' && rightPanelOpen ? simDraft : null,
+      markPrice: effectiveMarkPrice,
+      feeTaker: sim.state.account.feeTaker,
+      pricePrecision: displayedPricePrecision,
+      busy: sim.busy,
+      quickOrder: {
+        replayActive: replayState.status !== 'idle',
+        leverage: simLeverage,
+        margin: simQuickMargin,
+        availableBalance:
+          sim.metrics?.availableBalance ?? sim.state.account.balance,
+        sizingMode: simSizingMode,
+        feeMaker: sim.state.account.feeMaker,
+        onStartReplay: handleStartReplayFromCurrentPosition,
+        onQuickPlaceOrder: handleQuickPlaceOrder,
+        onPrefillOrder: handlePrefillOrder,
+      },
+      onUpdatePositionTpSl: handleInteractiveUpdateTpSl,
+      onClosePosition: handleInteractiveClosePosition,
+      onUpdateOrder: handleInteractiveUpdateOrder,
+      onCancelOrder: handleInteractiveCancelOrder,
+    };
+  }, [
+    simActive,
+    sim.state,
+    sim.metrics,
+    sim.inspectedRecord,
+    sim.currentMarkPrice,
+    sim.markPricesByKey,
+    sim.busy,
+    overlayInspectedRecord,
+    replayState,
+    market,
+    activeSymbol,
+    activeQuoteSource,
+    rightPanelOpen,
+    simDraft,
+    simLeverage,
+    simQuickMargin,
+    simSizingMode,
+    displayedPricePrecision,
+    handleStartReplayFromCurrentPosition,
+    handleQuickPlaceOrder,
+    handlePrefillOrder,
+    handleInteractiveUpdateTpSl,
+    handleInteractiveClosePosition,
+    handleInteractiveUpdateOrder,
+    handleInteractiveCancelOrder,
   ]);
 
   const handleInspectSimRecord = useCallback(
@@ -540,6 +830,16 @@ export function ChartWorkspace({
         onNavigateSimTarget?.(target);
         return;
       }
+      if (isCfd && (target.quoteSource === 'exness' || target.quoteSource === 'gate')) {
+        setPreferredCfdSource(target.quoteSource);
+      }
+      const nextEffectiveCfdSource: CfdDataSource =
+        target.quoteSource === 'exness' && canUseExness ? 'exness' : 'gate';
+      const sourceChanged = Boolean(
+        isCfd &&
+          (target.quoteSource === 'exness' || target.quoteSource === 'gate') &&
+          nextEffectiveCfdSource !== activeQuoteSource
+      );
       setSimOpen(true);
       setDrawerOpen(true);
       if (target.inspectRecordId) {
@@ -559,13 +859,15 @@ export function ChartWorkspace({
         setReplayState({ status: 'idle' });
       }
 
-      if (target.symbol !== activeSymbol) {
+      if (target.symbol !== activeSymbol || sourceChanged) {
         if (targetTime != null) {
           setTimeframeSwitchAnchorTimeMs(targetTime);
           setChartFocusTimeMs(targetTime);
           lastPositionTimeMsRef.current = targetTime;
         }
-        setActiveSymbol(target.symbol);
+        if (target.symbol !== activeSymbol) {
+          setActiveSymbol(target.symbol);
+        }
         setFocusRevision((rev) => rev + 1);
         return;
       }
@@ -591,6 +893,10 @@ export function ChartWorkspace({
     },
     [
       market,
+      isCfd,
+      canUseExness,
+      activeQuoteSource,
+      setPreferredCfdSource,
       onNavigateSimTarget,
       replayState,
       activeSymbol,
@@ -609,7 +915,11 @@ export function ChartWorkspace({
 
   useEffect(() => {
     if (!simNavTarget || simNavTarget.market !== market) return;
-    if (isCfd) setPreferredCfdSource('gate');
+    if (isCfd) {
+      setPreferredCfdSource(
+        simNavTarget.quoteSource === 'exness' ? 'exness' : 'gate'
+      );
+    }
     applySimNavigationTarget(simNavTarget);
     onConsumeSimNavTarget?.();
   }, [simNavTarget, market, isCfd, setPreferredCfdSource, applySimNavigationTarget, onConsumeSimNavTarget]);
@@ -621,6 +931,7 @@ export function ChartWorkspace({
     } else if (!rightPanelOpen) {
       setRightPanelOpen(true);
     } else {
+      setPrefillRequest(null);
       setSimOpen(false);
       if (sim.hasActiveExposure) {
         toast.info('模拟面板已折叠，已有持仓/挂单仍会随回放自动撮合');
@@ -762,12 +1073,6 @@ export function ChartWorkspace({
 
   const chartToolbarActions = useMemo(() => (
     <>
-      {!tradeSetup && effectiveCfdSource === 'exness' && (
-        <button type="button" className="sim-toolbar-toggle" disabled
-          title="模拟交易使用 Gate CFD 报价，请先切换到 Gate CFD。Exness 回放不会撮合模拟仓位或挂单。">
-          <Wallet size={13} /> 模拟交易（仅 Gate）
-        </button>
-      )}
       {simEnabled && (
         <button
           type="button"
@@ -779,7 +1084,7 @@ export function ChartWorkspace({
               ? rightPanelOpen
                 ? '收起模拟交易工作台'
                 : '展开模拟交易下单面板'
-              : '开启 10,000 U 模拟交易（永续与全球市场共用账户）'
+              : '开启 10,000 USDT 模拟交易（永续与全球市场共用账户，按行情源隔离撮合）'
           }
         >
           <Wallet size={13} />
@@ -887,7 +1192,7 @@ export function ChartWorkspace({
     copyingChart, daySession, exportChart, exportingChart, handleStartReplay,
     hasVisibleCandles, isCfd, isLogScale, loading, market, sessionBands,
     setIsLogScale, setSessionBands, setShowBarCount, setShowWeekendBands,
-    showBarCount, showWeekendBands, simEnabled, simActive, rightPanelOpen, tradeSetup, effectiveCfdSource,
+    showBarCount, showWeekendBands, simEnabled, simActive, rightPanelOpen,
     handleToggleSimToolbar, simEquityRounded, simPnlSign,
   ]);
 
@@ -1019,6 +1324,7 @@ export function ChartWorkspace({
               candleCountdownMs={candleCountdownMs}
               symbol={activeSymbol}
               interval={activeTimeframe}
+              viewportContextKey={isCfd ? activeQuoteSource : undefined}
               isLogScale={isLogScale}
               themeMode={themeMode}
               focusTimeMs={chartFocusTimeMs}
@@ -1034,6 +1340,7 @@ export function ChartWorkspace({
               simLevels={simActive ? effectiveSimOverlay.levels : undefined}
               simMarkers={simActive ? effectiveSimOverlay.markers : undefined}
               simPricePoints={simActive ? effectiveSimOverlay.pricePoints : undefined}
+              simInteraction={simChartInteraction}
               onCrosshairMove={setHoveredCandle}
               onDoubleClickTime={handleDoubleClickTime}
               onViewportAnchorChange={handleViewportAnchorChange}
@@ -1049,17 +1356,34 @@ export function ChartWorkspace({
               sessionBands={chartSessionBands}
               showWeekendBands={!daySession && showWeekendBands}
             />
+
+            {simActive && !rightPanelOpen && (
+              <button
+                type="button"
+                className="sim-panel-float-expand"
+                onClick={() => setRightPanelOpen(true)}
+                title="展开模拟交易下单面板"
+                aria-label="展开模拟交易下单面板"
+              >
+                <PanelRightOpen size={14} />
+                <span>下单</span>
+              </button>
+            )}
           </div>
 
           {simActive && (
             <SimTradingDrawer
               currentMarket={market}
+              currentQuoteSource={activeQuoteSource}
               currentSymbol={activeSymbol}
               currentPricePrecision={displayedPricePrecision}
+              currentMarkPrice={sim.currentMarkPrice}
+              replayCursorMs={replayState.status === 'idle' ? null : replayState.cursorTimeMs}
               state={sim.state}
               metrics={sim.metrics}
               markPricesByKey={sim.markPricesByKey}
               busy={sim.busy}
+              mutating={sim.mutating}
               activeTab={drawerTab}
               onActiveTabChange={setDrawerTab}
               drawerOpen={drawerOpen}
@@ -1070,6 +1394,7 @@ export function ChartWorkspace({
               onClosePosition={sim.closePosition}
               onCloseAllPositions={() => sim.closeAllPositions()}
               onModifyPosition={sim.modifyPosition}
+              onModifyOrder={sim.modifyOrder}
               onCancelOrder={sim.cancelOrder}
               onOpenSaveModal={() => setShowSaveRecordModal(true)}
               inspectedRecord={sim.inspectedRecord}
@@ -1090,6 +1415,7 @@ export function ChartWorkspace({
         {simActive && rightPanelOpen && (
           <SimTradingPanel
             market={market}
+            quoteSource={activeQuoteSource}
             symbol={activeSymbol}
             pricePrecision={displayedPricePrecision}
             replayActive={replayState.status !== 'idle'}
@@ -1099,17 +1425,25 @@ export function ChartWorkspace({
             currentMarkPrice={sim.currentMarkPrice}
             loading={sim.loading}
             busy={sim.busy}
+            mutating={sim.mutating}
             leverage={simLeverage}
-            onLeverageChange={setSimLeverage}
+            onLeverageChange={handleSimLeverageChange}
             orderType={simOrderType}
             onOrderTypeChange={setSimOrderType}
             sizingMode={simSizingMode}
             onSizingModeChange={setSimSizingMode}
+            initialMargin={simQuickMargin}
+            onQuickMarginChange={setSimQuickMargin}
+            prefillRequest={prefillRequest}
+            onConsumePrefill={handleConsumePrefill}
             onPlaceOrder={sim.placeOrder}
-            onOpenSaveModal={() => setShowSaveRecordModal(true)}
             onResetAccount={sim.resetAccount}
             onUpdateSettings={sim.updateSettings}
-            onCollapse={() => setRightPanelOpen(false)}
+            onCollapse={() => {
+              setPrefillRequest(null);
+              setRightPanelOpen(false);
+            }}
+            onDraftChange={setSimDraft}
           />
         )}
       </div>

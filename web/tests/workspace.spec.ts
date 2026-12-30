@@ -237,7 +237,7 @@ finally:
     await expect(page.locator('.chart-readout-bar')).toContainText('XAUUSD');
     await page.mouse.move(800, 450);
     await page.keyboard.press('ArrowRight');
-    await panel.getByText('限价单', { exact: true }).click();
+    await panel.getByText('限价', { exact: true }).click();
     await panel.getByPlaceholder('输入限价').clear();
     await expect(panel.getByPlaceholder('输入限价')).toHaveValue('');
     await panel.getByPlaceholder('输入限价').fill('100');
@@ -272,17 +272,213 @@ test('Exness Bid replay never settles Gate simulated trades', async ({ page }) =
   await page.route('**/api/cfd/symbols', (route) => route.fulfill({ json: {
     exnessConfigured: true, symbols: [{ symbol: 'XAUUSD', categoryId: 1, exnessSupported: true }],
   } }));
+
+  const simState = {
+    account: {
+      id: 'default',
+      initialBalance: 10000,
+      balance: 10000,
+      feeMaker: 0.0002,
+      feeTaker: 0.00055,
+      defaultLeverage: 10,
+      createdAt: '2024-01-01T00:00:00Z',
+      updatedAt: '2024-01-01T00:00:00Z',
+    },
+    openPositions: [
+      {
+        id: 'gate-xau',
+        accountId: 'default',
+        market: 'cfd',
+        quoteSource: 'gate',
+        symbol: 'XAUUSD',
+        side: 'LONG',
+        status: 'OPEN',
+        leverage: 10,
+        margin: 500,
+        initialMargin: 500,
+        quantity: 50,
+        initialQuantity: 50,
+        entryPrice: 100,
+        exitPrice: null,
+        tpPrice: 101.5,
+        slPrice: 99.5,
+        liqPrice: 90.5,
+        openFee: 2.75,
+        closeFee: 0,
+        realizedPnl: -2.75,
+        riskAmount: null,
+        closeReason: null,
+        note: '',
+        openedAtMs: base,
+        closedAtMs: null,
+        createdAt: '2024-01-01T00:00:00Z',
+        updatedAt: '2024-01-01T00:00:00Z',
+      },
+      {
+        id: 'exness-xau',
+        accountId: 'default',
+        market: 'cfd',
+        quoteSource: 'exness',
+        symbol: 'XAUUSD',
+        side: 'LONG',
+        status: 'OPEN',
+        leverage: 10,
+        margin: 500,
+        initialMargin: 500,
+        quantity: 50,
+        initialQuantity: 50,
+        entryPrice: 100,
+        exitPrice: null,
+        tpPrice: 105,
+        slPrice: 95,
+        liqPrice: 90.5,
+        openFee: 2.75,
+        closeFee: 0,
+        realizedPnl: -2.75,
+        riskAmount: null,
+        closeReason: null,
+        note: '',
+        openedAtMs: base,
+        closedAtMs: null,
+        createdAt: '2024-01-01T00:00:00Z',
+        updatedAt: '2024-01-01T00:00:00Z',
+      },
+    ],
+    closedPositions: [] as Array<Record<string, unknown>>,
+    pendingOrders: [
+      {
+        id: 'gate-ord',
+        accountId: 'default',
+        market: 'cfd',
+        quoteSource: 'gate',
+        symbol: 'XAUUSD',
+        side: 'LONG',
+        orderType: 'LIMIT',
+        status: 'PENDING',
+        limitPrice: 100.2,
+        leverage: 10,
+        margin: 200,
+        quantity: 20,
+        tpPrice: null,
+        slPrice: null,
+        riskAmount: null,
+        createdAtMs: base,
+        filledAtMs: null,
+        cancelledAtMs: null,
+        positionId: null,
+        createdAt: '2024-01-01T00:00:00Z',
+        updatedAt: '2024-01-01T00:00:00Z',
+      },
+    ],
+    equityCurve: [],
+    savedRecords: [],
+  };
+
+  // Exness bars pierce Gate's TP/SL/limit (99.2..101.8) without touching Exness TP/SL (95..105);
+  // Gate bars pierce both Gate's and Exness's TP/SL (90..110).
+  await page.route('**/api/cfd/candles?*', (route) => {
+    const params = new URL(route.request().url()).searchParams;
+    const source = params.get('source') ?? 'gate';
+    const step = intervals[params.get('interval') || '60'];
+    const requestedAnchor = Number(params.get('replayCursor') || params.get('anchor') || base);
+    const anchor = params.has('anchor') ? Math.min(requestedAnchor, Date.now() - 1000 * step) : requestedAnchor;
+    const count = Number(params.get('limit') || 1000);
+    const start = Math.floor(anchor / step) * step - 500 * step;
+    const ohlc =
+      source === 'exness'
+        ? { open: 100, high: 101.8, low: 99.2, close: 100.5 }
+        : { open: 100, high: 110, low: 90, close: 100 };
+    const candles = Array.from({ length: count }, (_, index) => ({
+      timestamp: start + index * step,
+      ...ohlc,
+    }));
+    return route.fulfill({ json: { candles, source: source === 'exness' ? 'exness' : 'gate-cfd', volumeAvailable: false } });
+  });
+
+  const placedOrders: Array<Record<string, unknown>> = [];
+  const settledEvents: Array<Record<string, unknown>> = [];
+
+  await page.route('**/api/sim-trading/**', async (route) => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname;
+    paths.push(path);
+    if (path === '/api/sim-trading/state') {
+      return route.fulfill({ json: simState });
+    }
+    if (path === '/api/sim-trading/orders' && request.method() === 'POST') {
+      const payload = request.postDataJSON() as Record<string, unknown>;
+      placedOrders.push(payload);
+      const newPos = {
+        ...simState.openPositions[1],
+        id: `exness-new-${placedOrders.length}`,
+        quoteSource: payload.quoteSource,
+        entryPrice: Number(payload.price ?? 100.5),
+        tpPrice: null,
+        slPrice: null,
+        openedAtMs: Number(payload.timeMs ?? base),
+      };
+      simState.openPositions = [newPos, ...simState.openPositions];
+      return route.fulfill({ json: { state: simState, position: newPos } });
+    }
+    if (path === '/api/sim-trading/settle' && request.method() === 'POST') {
+      const body = request.postDataJSON() as { events: Array<Record<string, unknown>> };
+      settledEvents.push(...body.events);
+      const closedIds = new Set(
+        body.events
+          .filter((ev) => ev.type === 'CLOSE_POSITION')
+          .map((ev) => String(ev.positionId))
+      );
+      const filledIds = new Set(
+        body.events
+          .filter((ev) => ev.type === 'FILL_ORDER')
+          .map((ev) => String(ev.orderId))
+      );
+      simState.openPositions = simState.openPositions.filter((p) => !closedIds.has(p.id));
+      simState.pendingOrders = simState.pendingOrders.filter((o) => !filledIds.has(o.id));
+      return route.fulfill({ json: { state: simState, appliedCount: body.events.length } });
+    }
+    return route.fulfill({ json: { state: simState } });
+  });
+
   await page.addInitScript(() => localStorage.setItem('tiabtc-cfd-ui-v1', JSON.stringify({ preferredSource: 'exness' })));
   await page.goto('/?tab=cfd');
   await expect(page.locator('.chart-readout-bar')).toContainText('XAUUSD');
-  await expect(page.locator('.sim-toolbar-toggle')).toBeDisabled();
+
+  // Exness Bid mode enables simulated trading and displays the Exness Bid source badge.
+  await expect(page.locator('.sim-toolbar-toggle')).toBeEnabled();
+  await expect.poll(() => paths.includes('/api/sim-trading/state')).toBe(true);
+  await page.locator('.sim-toolbar-toggle').click();
+  const panel = page.locator('.sim-panel');
+  const drawer = page.locator('.sim-drawer');
+  await expect(panel).toContainText('Exness Bid');
+  await expect(drawer.locator('tbody')).toContainText('Exness');
+  await expect(drawer.locator('tbody')).toContainText('Gate');
+
+  // Advancing replay in Exness Bid never settles Gate CFD positions or pending limit orders.
   await page.keyboard.press('ArrowRight');
   await expect(page.locator('.free-replay-controls')).toBeVisible();
   await page.keyboard.press('ArrowRight');
-  expect(paths.some((path) => path.startsWith('/api/sim-trading/'))).toBe(false);
+  await page.keyboard.press('ArrowRight');
+  expect(settledEvents).toEqual([]);
+
+  // User can place simulated orders directly under Exness Bid with quoteSource === 'exness'.
+  await panel.locator('.sim-submit-btn').click();
+  await expect.poll(() => placedOrders.length).toBe(1);
+  expect(placedOrders[0]).toMatchObject({
+    market: 'cfd',
+    quoteSource: 'exness',
+    symbol: 'XAUUSD',
+  });
+  expect(settledEvents).toEqual([]);
+
+  // Switching to Gate CFD settles ONLY Gate's position & order, never Exness Bid positions.
   await page.getByRole('button', { name: 'Gate CFD', exact: true }).click();
-  await expect(page.locator('.sim-toolbar-toggle')).toBeEnabled();
-  await expect.poll(() => paths.includes('/api/sim-trading/state')).toBe(true);
+  await expect(panel).toContainText('Gate CFD');
+  await page.keyboard.press('ArrowRight');
+  await expect.poll(() => settledEvents.length).toBeGreaterThan(0);
+  expect(settledEvents.some((ev) => ev.positionId === 'gate-xau')).toBe(true);
+  expect(settledEvents.some((ev) => ev.orderId === 'gate-ord')).toBe(true);
+  expect(settledEvents.some((ev) => String(ev.positionId ?? '').startsWith('exness-'))).toBe(false);
 });
 
 test('CFD replay verifies a gap before revealing a repaired bar or crossing a confirmed break', async ({ page }) => {

@@ -6,6 +6,7 @@ import {
 } from '@/api/review-session-api';
 import type { PersistedDrawing } from '@/domain/drawing';
 import type { VideoReviewContext } from '@/domain/review-context';
+import type { SimQuoteSource } from '@/features/sim-trading/sim-types';
 import { formatChartTime } from '@/chart/chart-time';
 import { readLocalUiState, writeLocalUiState } from '@/ui/persistence/local-ui-state';
 import { toast } from '@/ui/feedback/toast';
@@ -24,6 +25,7 @@ export type ReviewArchiveSnapshot = {
 export type SimNavigationTarget = {
   market: ReviewMarket;
   symbol: string;
+  quoteSource?: SimQuoteSource;
   timeMs?: number | null;
   inspectRecordId?: string | null;
   rev?: number;

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { AlertTriangle, BookmarkCheck, X } from 'lucide-react';
+import { formatSimUsdt } from './sim-math';
 import type {
   SimAccountMetrics,
   SimSaveMode,
@@ -37,15 +38,6 @@ function formatBeijingDate(tsMs: number): string {
   } catch {
     return new Date(tsMs).toISOString().slice(0, 10);
   }
-}
-
-function formatU(value: number, signed = false): string {
-  if (!Number.isFinite(value)) return '0.00';
-  const sign = signed && value > 0 ? '+' : '';
-  return `${sign}${value.toLocaleString('zh-CN', {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  })}`;
 }
 
 export function SimSaveRecordModal({
@@ -215,7 +207,7 @@ export function SimSaveRecordModal({
             <div className="sim-modal-preview-grid">
               <div className="sim-modal-preview-item">
                 <span>当前净值</span>
-                <strong className="sim-mono">{formatU(metrics.equity)} U</strong>
+                <strong className="sim-mono">{formatSimUsdt(metrics.equity)} USDT</strong>
               </div>
               <div className="sim-modal-preview-item">
                 <span>总盈亏</span>
@@ -228,7 +220,7 @@ export function SimSaveRecordModal({
                         : ''
                   }`}
                 >
-                  {formatU(metrics.totalPnl, true)} U
+                  {formatSimUsdt(metrics.totalPnl, true)} U
                 </strong>
               </div>
               <div className="sim-modal-preview-item">
