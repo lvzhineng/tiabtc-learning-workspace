@@ -292,6 +292,29 @@ export const SimPriceAxisMenu = memo(function SimPriceAxisMenu({
         return;
       }
 
+      if (event.key === 'Tab') {
+        event.preventDefault();
+        event.stopPropagation();
+        const menuEl = menuRef.current;
+        if (!menuEl) return;
+        const focusable = Array.from(
+          menuEl.querySelectorAll<HTMLElement>(
+            'button:not(:disabled), [href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])'
+          )
+        );
+        if (focusable.length === 0) return;
+        const currentIndex = focusable.indexOf(document.activeElement as HTMLElement);
+        const nextIndex = event.shiftKey
+          ? currentIndex <= 0
+            ? focusable.length - 1
+            : currentIndex - 1
+          : currentIndex >= focusable.length - 1 || currentIndex < 0
+            ? 0
+            : currentIndex + 1;
+        focusable[nextIndex].focus({ preventScroll: true });
+        return;
+      }
+
       if (
         event.key === 'ArrowDown' ||
         event.key === 'ArrowUp' ||
@@ -600,6 +623,12 @@ export const SimPriceAxisMenu = memo(function SimPriceAxisMenu({
           opacity: menuPos.ready ? 1 : 0,
         }}
         onKeyDown={handleMenuKeyDown}
+        onBlur={(event) => {
+          const nextTarget = event.relatedTarget as Node | null;
+          if (nextTarget && !menuRef.current?.contains(nextTarget)) {
+            onCloseRef.current();
+          }
+        }}
         onPointerDown={stopCanvasPointer}
         onMouseDown={stopCanvasPointer}
         onClick={stopCanvasPointer}

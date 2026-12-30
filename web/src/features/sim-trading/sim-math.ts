@@ -1,3 +1,4 @@
+import { statsWithLiveEquity, updateSimHistory, type SimHistory } from './sim-history';
 import type { Candlestick } from '@/domain/candle';
 import type { ReviewTimeframe } from '@/domain/timeframe';
 import { timeframeMs } from '@/chart/chart-time';
@@ -89,17 +90,21 @@ export function formatSimUsdt(value: number, signed = false): string {
 export function computeBreakevenPrice(
   side: SimSide,
   entryPrice: number,
-  feeTaker: number
+  feeTaker: number,
+  realizedPnlPerUnit?: number
 ): number {
   if (!Number.isFinite(entryPrice) || entryPrice <= 0) {
     return 0;
   }
   const rate =
     Number.isFinite(feeTaker) && feeTaker >= 0 && feeTaker < 0.5 ? feeTaker : 0;
+  // The ledger already includes the actual opening fee and net partial
+  // closes. Only the remaining quantity pays the current closing fee.
+  const realized = realizedPnlPerUnit ?? -entryPrice * rate;
   if (side === 'LONG') {
-    return (entryPrice * (1 + rate)) / (1 - rate);
+    return (entryPrice - realized) / (1 - rate);
   }
-  return (entryPrice * (1 - rate)) / (1 + rate);
+  return (entryPrice + realized) / (1 + rate);
 }
 
 export interface SimBreakevenCheck {
@@ -117,6 +122,8 @@ export function evaluatePositionBreakeven(
     slPrice: number | null;
     tpPrice: number | null;
     liqPrice: number;
+    quantity?: number;
+    realizedPnl?: number;
   },
   markPrice: number | null | undefined,
   feeTaker: number,
@@ -125,7 +132,11 @@ export function evaluatePositionBreakeven(
   const digits = Number.isFinite(pricePrecision)
     ? Math.min(MAX_SIM_PRICE_DECIMALS, Math.max(0, Math.round(pricePrecision)))
     : 2;
-  const rawBe = computeBreakevenPrice(pos.side, pos.entryPrice, feeTaker);
+  const realizedPerUnit =
+    pos.quantity != null && pos.quantity > 0 && pos.realizedPnl != null
+      ? pos.realizedPnl / pos.quantity
+      : undefined;
+  const rawBe = computeBreakevenPrice(pos.side, pos.entryPrice, feeTaker, realizedPerUnit);
   if (!Number.isFinite(rawBe) || rawBe <= 0) {
     return {
       breakevenPrice: 0,
@@ -160,13 +171,18 @@ export function evaluatePositionBreakeven(
   const breakevenPrice =
     roundedPastMark && rawOnProfitSide ? rawBe : roundedPrice;
 
-  const eps = 10 ** -(digits + 1);
+  const eps = Number.EPSILON * Math.max(roundedPrice, rawBe) * 8;
   const alreadyAtBreakeven =
     pos.slPrice != null &&
     Number.isFinite(pos.slPrice) &&
     (Math.abs(pos.slPrice - roundedPrice) <= eps ||
       Math.abs(pos.slPrice - rawBe) <= eps ||
       Math.abs(pos.slPrice - breakevenPrice) <= eps);
+  const alreadyBetterThanBreakeven =
+    !alreadyAtBreakeven &&
+    pos.slPrice != null &&
+    Number.isFinite(pos.slPrice) &&
+    (isLong ? pos.slPrice > breakevenPrice : pos.slPrice < breakevenPrice);
   const markPastBe =
     hasMark &&
     (isLong ? markPrice > breakevenPrice : markPrice < breakevenPrice);
@@ -178,7 +194,12 @@ export function evaluatePositionBreakeven(
     !Number.isFinite(pos.liqPrice) ||
     pos.liqPrice <= 0 ||
     (isLong ? breakevenPrice > pos.liqPrice : breakevenPrice < pos.liqPrice);
-  const canApply = !alreadyAtBreakeven && markPastBe && tpClear && liqClear;
+  const canApply =
+    !alreadyAtBreakeven &&
+    !alreadyBetterThanBreakeven &&
+    markPastBe &&
+    tpClear &&
+    liqClear;
 
   const displayDigits = Math.min(
     MAX_SIM_PRICE_DECIMALS,
@@ -189,6 +210,8 @@ export function evaluatePositionBreakeven(
   let disabledReason: string | undefined;
   if (alreadyAtBreakeven) {
     disabledReason = `当前止损已在保本价 ${formattedBe}`;
+  } else if (alreadyBetterThanBreakeven) {
+    disabledReason = `当前止损已优于保本价 ${formattedBe}`;
   } else if (!hasMark) {
     disabledReason = '请先打开该品种回放获取报价';
   } else if (!markPastBe) {
@@ -541,80 +564,29 @@ export function computeClosedStats(
   equityCurve: readonly SimEquityPoint[],
   currentEquity?: number
 ): SimClosedStats {
-  const tradeCount = closedPositions.length;
-  let winCount = 0;
-  let lossCount = 0;
-  let grossWin = 0;
-  let grossLoss = 0;
-  let totalFees = 0;
-  let realizedPnl = 0;
-
-  for (const pos of closedPositions) {
-    const pnl = Number.isFinite(pos.realizedPnl) ? pos.realizedPnl : 0;
-    realizedPnl += pnl;
-    totalFees +=
-      (Number.isFinite(pos.openFee) ? pos.openFee : 0) +
-      (Number.isFinite(pos.closeFee) ? pos.closeFee : 0);
-    if (pnl > 0) {
-      winCount += 1;
-      grossWin += pnl;
-    } else if (pnl < 0) {
-      lossCount += 1;
-      grossLoss += Math.abs(pnl);
-    }
-  }
-
-  const winRatePct = tradeCount > 0 ? (winCount / tradeCount) * 100 : 0;
-  const profitFactor = grossLoss > 0 ? grossWin / grossLoss : null;
-  const avgWin = winCount > 0 ? grossWin / winCount : 0;
-  const avgLoss = lossCount > 0 ? grossLoss / lossCount : 0;
-
-  let peak =
-    Number.isFinite(initialBalance) && initialBalance > 0
-      ? initialBalance
-      : equityCurve[0]?.equity ?? 0;
-  let maxDrawdownAmount = 0;
-  let maxDrawdownPct = 0;
-
-  for (let i = 0; i <= equityCurve.length; i++) {
-    const value = i < equityCurve.length ? equityCurve[i].equity : currentEquity;
-    if (value == null || !Number.isFinite(value)) continue;
-    if (value > peak) {
-      peak = value;
-    }
-    const ddAmount = Math.max(0, peak - value);
-    const ddPct = peak > 0 ? (ddAmount / peak) * 100 : 0;
-    if (ddAmount > maxDrawdownAmount) {
-      maxDrawdownAmount = ddAmount;
-    }
-    if (ddPct > maxDrawdownPct) {
-      maxDrawdownPct = ddPct;
-    }
-  }
-
-  return {
-    tradeCount,
-    winCount,
-    lossCount,
-    winRatePct,
-    profitFactor,
-    avgWin,
-    avgLoss,
-    totalFees,
-    realizedPnl,
-    maxDrawdownPct,
-    maxDrawdownAmount,
-  };
+  const history = updateSimHistory(closedPositions, initialBalance, equityCurve);
+  return statsWithLiveEquity(history, currentEquity);
 }
 
 export function computeAccountMetrics(
   state: SimStateResponse,
-  markPricesByKey: Readonly<Record<string, number>>
+  markPricesByKey: Readonly<Record<string, number>>,
+  history?: SimHistory
 ): SimAccountMetrics {
   let usedMargin = 0;
   let unrealizedPnl = 0;
   let openFees = 0;
   const unpricedSymbols = new Set<string>();
+  const sourcesBySymbol = new Map<string, Set<SimQuoteSource>>();
+  for (const pos of state.openPositions) {
+    const source = normalizeSimQuoteSource(pos.market, pos.quoteSource);
+    let set = sourcesBySymbol.get(pos.symbol);
+    if (!set) {
+      set = new Set<SimQuoteSource>();
+      sourcesBySymbol.set(pos.symbol, set);
+    }
+    set.add(source);
+  }
 
   for (const pos of state.openPositions) {
     usedMargin += Number.isFinite(pos.margin) ? pos.margin : 0;
@@ -633,7 +605,14 @@ export function computeAccountMetrics(
     if (Number.isFinite(candidate) && candidate > 0) {
       unrealizedPnl += computeUnrealizedPnl(pos, candidate);
     } else {
-      unpricedSymbols.add(pos.symbol);
+      const hasMultipleSources = (sourcesBySymbol.get(pos.symbol)?.size ?? 0) > 1;
+      if (hasMultipleSources || source === 'exness') {
+        const sourceLabel =
+          source === 'exness' ? 'Exness' : source === 'gate' ? 'Gate' : 'Bybit';
+        unpricedSymbols.add(`${sourceLabel} ${pos.symbol}`);
+      } else {
+        unpricedSymbols.add(pos.symbol);
+      }
     }
   }
 
@@ -667,7 +646,7 @@ export function computeAccountMetrics(
       ? (totalPnl / state.account.initialBalance) * 100
       : 0;
 
-  const closedStats = computeClosedStats(
+  const closedStats = history ? statsWithLiveEquity(history, equity) : computeClosedStats(
     state.closedPositions,
     state.account.initialBalance,
     state.equityCurve,
@@ -787,7 +766,7 @@ export function buildSimChartOverlay({
       ? currentCursorMs
       : Infinity;
   const isVisibleLiveTime = (timeMs: number) =>
-    timeMs <= maxVisibleTimeMs && timeMs <= lastEndMs;
+    timeMs >= candles[0].timestampMs && timeMs <= maxVisibleTimeMs && timeMs <= lastEndMs;
 
   // Active open-position and pending-order horizontal price lines are rendered
   // exclusively by the interactive chart overlay to avoid duplicate ghost lines.

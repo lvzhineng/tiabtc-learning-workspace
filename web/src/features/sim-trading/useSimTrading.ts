@@ -1,8 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { resolveSimConflicts } from './sim-intrabar';
+import { updateSimHistory, type SimHistory, type EquityIndex } from './sim-history';
 import type { Candlestick } from '@/domain/candle';
 import type { ReviewTimeframe } from '@/domain/timeframe';
 import { timeframeMs } from '@/chart/chart-time';
 import { toast } from '@/ui/feedback/toast';
+import { readLocalUiState, writeLocalUiState } from '@/ui/persistence/local-ui-state';
 import {
   cancelSimOrder,
   closeSimPosition,
@@ -27,7 +30,9 @@ import {
 import {
   advanceScopeSettlementCursor,
   getLastPartialCloseTimes,
+  lastScopeSettlement,
   matchSimEventsForCandles,
+  type MatchSimEventsResult,
 } from './sim-matcher';
 import type {
   SimAccount,
@@ -104,9 +109,11 @@ export interface UseSimTradingResult {
   busy: boolean;
   mutating: boolean;
   settlementFailed: boolean;
+  checkingIntrabar: boolean;
   retrySettlement: () => void;
   error: string | null;
   metrics: SimAccountMetrics | null;
+  equityIndex?: EquityIndex;
   currentMarkPrice: number | null;
   markPricesByKey: Record<string, number>;
   /**
@@ -152,19 +159,24 @@ export interface UseSimTradingResult {
 }
 
 const REPLAY_QUOTES_STORAGE_KEY = 'tiabtc-sim-replay-quotes-v1';
+const SCOPE_QUOTES_STORAGE_KEY = 'tiabtc-sim-scope-quotes-v1';
 const SETTLED_WATERMARKS_STORAGE_KEY = 'tiabtc-sim-settled-watermarks-v1';
 const MAX_SETTLED_WATERMARKS = 64;
+const MAX_SCOPE_QUOTES = 64;
 
 interface StoredReplayQuote {
   price: number;
   time: number;
 }
 
-function loadReplayQuotesFromSession(): Map<string, StoredReplayQuote> {
+function loadQuoteMapFromStorage(
+  storageKey: string,
+  maxEntries?: number
+): Map<string, StoredReplayQuote> {
   const map = new Map<string, StoredReplayQuote>();
-  if (typeof window === 'undefined' || !window.sessionStorage) return map;
+  if (typeof window === 'undefined') return map;
   try {
-    const raw = window.sessionStorage.getItem(REPLAY_QUOTES_STORAGE_KEY);
+    const raw = window.sessionStorage.getItem(storageKey);
     if (!raw) return map;
     const parsed = JSON.parse(raw) as unknown;
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return map;
@@ -182,84 +194,74 @@ function loadReplayQuotesFromSession(): Map<string, StoredReplayQuote> {
         map.set(id, { price: candidate.price, time: candidate.time });
       }
     }
+    if (maxEntries != null) {
+      while (map.size > maxEntries) {
+        const oldestKey = map.keys().next().value;
+        if (oldestKey === undefined) break;
+        map.delete(oldestKey);
+      }
+    }
   } catch {
     // Ignore storage parse/access errors
   }
   return map;
 }
 
-const replayQuotes = loadReplayQuotesFromSession();
+const replayQuotes = loadQuoteMapFromStorage(REPLAY_QUOTES_STORAGE_KEY);
+const scopeReplayQuotes = loadQuoteMapFromStorage(
+  SCOPE_QUOTES_STORAGE_KEY,
+  MAX_SCOPE_QUOTES
+);
 
-function persistReplayQuotesToSession() {
-  if (typeof window === 'undefined' || !window.sessionStorage) return;
+function persistQuoteMapToStorage(
+  map: Map<string, StoredReplayQuote>,
+  storageKey: string,
+  maxEntries?: number
+): void {
+  if (typeof window === 'undefined') return;
   try {
-    if (replayQuotes.size === 0) {
-      window.sessionStorage.removeItem(REPLAY_QUOTES_STORAGE_KEY);
+    if (maxEntries != null) {
+      while (map.size > maxEntries) {
+        const oldestKey = map.keys().next().value;
+        if (oldestKey === undefined) break;
+        map.delete(oldestKey);
+      }
+    }
+    if (map.size === 0) {
+      window.sessionStorage.removeItem(storageKey);
       return;
     }
     const obj: Record<string, StoredReplayQuote> = {};
-    for (const [id, quote] of replayQuotes.entries()) {
+    for (const [id, quote] of map.entries()) {
       obj[id] = quote;
     }
-    window.sessionStorage.setItem(REPLAY_QUOTES_STORAGE_KEY, JSON.stringify(obj));
+    window.sessionStorage.setItem(storageKey, JSON.stringify(obj));
   } catch {
     // Ignore storage quota/access errors
   }
 }
 
-function loadSettledWatermarksFromSession(): Map<string, number> {
-  const map = new Map<string, number>();
-  if (typeof window === 'undefined') return map;
-  try {
-    const storage = window.sessionStorage;
-    if (!storage) return map;
-    const raw = storage.getItem(SETTLED_WATERMARKS_STORAGE_KEY);
-    if (!raw) return map;
-    const parsed = JSON.parse(raw) as unknown;
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return map;
-    for (const [scopeKey, value] of Object.entries(parsed as Record<string, unknown>)) {
-      if (
-        scopeKey &&
-        typeof value === 'number' &&
-        Number.isFinite(value) &&
-        value > 0
-      ) {
-        map.set(scopeKey, value);
-      }
-    }
-    while (map.size > MAX_SETTLED_WATERMARKS) {
-      const oldestKey = map.keys().next().value;
-      if (oldestKey === undefined) break;
-      map.delete(oldestKey);
-    }
-  } catch {
-    // Ignore storage parse/access errors
-  }
-  return map;
+function persistReplayQuotesToSession() {
+  persistQuoteMapToStorage(replayQuotes, REPLAY_QUOTES_STORAGE_KEY);
 }
 
-const settledByScope = loadSettledWatermarksFromSession();
-
-function persistSettledWatermarksToSession(): void {
-  if (typeof window === 'undefined') return;
-  try {
-    const storage = window.sessionStorage;
-    if (!storage) return;
-    if (settledByScope.size === 0) {
-      storage.removeItem(SETTLED_WATERMARKS_STORAGE_KEY);
-      return;
-    }
-    const obj: Record<string, number> = {};
-    for (const [scopeKey, ts] of settledByScope.entries()) {
-      obj[scopeKey] = ts;
-    }
-    storage.setItem(SETTLED_WATERMARKS_STORAGE_KEY, JSON.stringify(obj));
-  } catch {
-    // Ignore storage quota/access errors
-  }
+function persistScopeReplayQuotesToSession() {
+  persistQuoteMapToStorage(
+    scopeReplayQuotes,
+    SCOPE_QUOTES_STORAGE_KEY,
+    MAX_SCOPE_QUOTES
+  );
 }
 
-function syncSettledWatermarksToSession(before: Map<string, number>): void {
+const settledByScope = new Map(
+  Object.entries(readLocalUiState(SETTLED_WATERMARKS_STORAGE_KEY))
+    .filter((entry): entry is [string, number] =>
+      Boolean(entry[0]) && typeof entry[1] === 'number' && Number.isFinite(entry[1]) && entry[1] > 0
+    )
+    .slice(-MAX_SETTLED_WATERMARKS)
+);
+
+function syncSettledWatermarksToStorage(before: Map<string, number>): void {
   let changed = settledByScope.size !== before.size;
   const touchedKeys: string[] = [];
   for (const [k, ts] of settledByScope.entries()) {
@@ -281,18 +283,31 @@ function syncSettledWatermarksToSession(before: Map<string, number>): void {
     if (oldestKey === undefined) break;
     settledByScope.delete(oldestKey);
   }
-  persistSettledWatermarksToSession();
+  writeLocalUiState(SETTLED_WATERMARKS_STORAGE_KEY, Object.fromEntries(settledByScope));
+}
+
+function commitScopeWatermark(scopeKey: string, watermarkMs: number): void {
+  const prev = settledByScope.get(scopeKey);
+  if (prev !== undefined && prev >= watermarkMs) return;
+  const before = new Map(settledByScope);
+  settledByScope.set(scopeKey, watermarkMs);
+  syncSettledWatermarksToStorage(before);
 }
 
 export function clearStoredSimSessionState(): void {
   replayQuotes.clear();
+  scopeReplayQuotes.clear();
   settledByScope.clear();
   if (typeof window === 'undefined') return;
   try {
-    const storage = window.sessionStorage;
-    if (!storage) return;
-    storage.removeItem(REPLAY_QUOTES_STORAGE_KEY);
-    storage.removeItem(SETTLED_WATERMARKS_STORAGE_KEY);
+    window.sessionStorage?.removeItem(REPLAY_QUOTES_STORAGE_KEY);
+    window.sessionStorage?.removeItem(SCOPE_QUOTES_STORAGE_KEY);
+    window.sessionStorage?.removeItem(SETTLED_WATERMARKS_STORAGE_KEY);
+  } catch {
+    // Local storage may still be available even if session storage is blocked.
+  }
+  try {
+    window.localStorage?.removeItem(SETTLED_WATERMARKS_STORAGE_KEY);
   } catch {
     // Ignore storage access errors
   }
@@ -342,11 +357,14 @@ export function useSimTrading({
 
   const mutationInFlightRef = useRef(false);
 
+  const [checkingIntrabar, setCheckingIntrabar] = useState(false);
+  const detailRequest = useRef<AbortController | null>(null);
   const mountedRef = useRef(true);
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      detailRequest.current?.abort();
     };
   }, []);
 
@@ -370,8 +388,9 @@ export function useSimTrading({
       ? lastBar.close
       : null;
 
-  // Only keep actual replay quotes for live positions across workspace switches
-  // and page refreshes (via sessionStorage). Browsing outside replay never reprices.
+  // Only keep actual replay quotes for live positions & pending-order scopes across
+  // workspace switches and page refreshes (via sessionStorage). Browsing outside replay
+  // never reprices.
   const partialCloses = useMemo(
     () => getLastPartialCloseTimes(state?.equityCurve),
     [state]
@@ -380,6 +399,36 @@ export function useSimTrading({
     const prices: Record<string, number> = {};
     const times: Record<string, number> = {};
     const missing = new Set<string>();
+
+    // First collect known scope-level replay quotes (covering pending orders too).
+    for (const ord of state?.pendingOrders ?? []) {
+      const scope = simMarkKey(ord.market, ord.symbol, ord.quoteSource);
+      const quote =
+        scope === key && replayActive
+          ? currentMarkPrice != null && replayCursorMs != null
+            ? { price: currentMarkPrice, time: replayCursorMs }
+            : null
+          : scopeReplayQuotes.get(scope);
+      if (quote && quote.price > 0) {
+        prices[scope] = quote.price;
+        times[scope] = quote.time;
+      }
+    }
+
+    // Track best known quote per scope from existing open-position replayQuotes so a
+    // newly filled 2nd position on the same scope inherits the scope quote instead of
+    // wiping markPricesByKey[scope] for all positions on that symbol.
+    const scopeBestPosQuote = new Map<string, StoredReplayQuote>();
+    for (const pos of state?.openPositions ?? []) {
+      const scope = simMarkKey(pos.market, pos.symbol, pos.quoteSource);
+      const q = replayQuotes.get(pos.id) ?? scopeReplayQuotes.get(scope);
+      if (!q) continue;
+      const existingBest = scopeBestPosQuote.get(scope);
+      if (!existingBest || q.time > existingBest.time) {
+        scopeBestPosQuote.set(scope, q);
+      }
+    }
+
     for (const pos of state?.openPositions ?? []) {
       const scope = simMarkKey(pos.market, pos.symbol, pos.quoteSource);
       const quote =
@@ -387,10 +436,14 @@ export function useSimTrading({
           ? currentMarkPrice != null && replayCursorMs != null
             ? { price: currentMarkPrice, time: replayCursorMs }
             : null
-          : replayQuotes.get(pos.id);
+          : replayQuotes.get(pos.id) ??
+            scopeReplayQuotes.get(scope) ??
+            scopeBestPosQuote.get(scope);
       if (quote && quote.time >= (partialCloses.get(pos.id) ?? pos.openedAtMs)) {
-        prices[scope] = quote.price;
-        times[scope] = quote.time;
+        if (times[scope] == null || quote.time >= times[scope]) {
+          prices[scope] = quote.price;
+          times[scope] = quote.time;
+        }
       } else {
         missing.add(scope);
       }
@@ -404,14 +457,32 @@ export function useSimTrading({
 
   useEffect(() => {
     if (!state || !enabled) return;
-    let changed = false;
+    let posChanged = false;
+    let scopeChanged = false;
     const ids = new Set(state.openPositions.map((p) => p.id));
     for (const id of [...replayQuotes.keys()]) {
       if (!ids.has(id)) {
         replayQuotes.delete(id);
-        changed = true;
+        posChanged = true;
       }
     }
+
+    if (replayActive && currentMarkPrice != null && replayCursorMs != null) {
+      const prevScope = scopeReplayQuotes.get(key);
+      if (
+        !prevScope ||
+        prevScope.price !== currentMarkPrice ||
+        prevScope.time !== replayCursorMs
+      ) {
+        scopeReplayQuotes.delete(key);
+        scopeReplayQuotes.set(key, {
+          price: currentMarkPrice,
+          time: replayCursorMs,
+        });
+        scopeChanged = true;
+      }
+    }
+
     for (const pos of state.openPositions) {
       if (simMarkKey(pos.market, pos.symbol, pos.quoteSource) !== key || !replayActive) {
         continue;
@@ -425,16 +496,19 @@ export function useSimTrading({
         const prev = replayQuotes.get(pos.id);
         if (!prev || prev.price !== currentMarkPrice || prev.time !== replayCursorMs) {
           replayQuotes.set(pos.id, { price: currentMarkPrice, time: replayCursorMs });
-          changed = true;
+          posChanged = true;
         }
       } else if (replayCursorMs != null && replayCursorMs < minTime) {
         if (replayQuotes.delete(pos.id)) {
-          changed = true;
+          posChanged = true;
         }
       }
     }
-    if (changed) {
+    if (posChanged) {
       persistReplayQuotesToSession();
+    }
+    if (scopeChanged) {
+      persistScopeReplayQuotesToSession();
     }
   }, [state, enabled, key, currentMarkPrice, replayActive, replayCursorMs, partialCloses]);
 
@@ -505,9 +579,15 @@ export function useSimTrading({
       quoteSource: SimQuoteSource;
       symbol: string;
       timeframe: ReviewTimeframe;
+      scopeKey: string;
+      watermarkMs: number;
+      resolved?: MatchSimEventsResult;
       candles: Candlestick[];
     }>
   >([]);
+  // Tracks bars enqueued in pendingSettleQueueRef without committing them to
+  // settledByScope/localStorage until matching or /settle actually succeeds.
+  const queuedWatermarksRef = useRef<Map<string, number>>(new Map());
   const settlingRef = useRef(false);
   const [settlementFailed, setSettlementFailed] = useState(false);
   const failedRef = useRef(false);
@@ -520,6 +600,13 @@ export function useSimTrading({
         const batch = pendingSettleQueueRef.current.shift()!;
         const current = stateRef.current;
         if (!current) continue;
+        const commitBatch = () => {
+          commitScopeWatermark(batch.scopeKey, batch.watermarkMs);
+          // A newer batch for this scope may already be waiting.
+          if (queuedWatermarksRef.current.get(batch.scopeKey) === batch.watermarkMs) {
+            queuedWatermarksRef.current.delete(batch.scopeKey);
+          }
+        };
 
         const hasTarget =
           current.openPositions.some(
@@ -534,10 +621,16 @@ export function useSimTrading({
               o.symbol === batch.symbol &&
               normalizeSimQuoteSource(o.market, o.quoteSource) === batch.quoteSource
           );
-        if (!hasTarget) continue;
+        if (!hasTarget) {
+          commitBatch();
+          continue;
+        }
 
         const partialTimes = getLastPartialCloseTimes(current.equityCurve);
-        const { events, notifications } = matchSimEventsForCandles({
+        const params = {
+          settledThroughMs: lastScopeSettlement(
+            settledByScope, `${simMarkKey(batch.market, batch.symbol, batch.quoteSource)}:`
+          ),
           market: batch.market,
           quoteSource: batch.quoteSource,
           symbol: batch.symbol,
@@ -548,13 +641,52 @@ export function useSimTrading({
           }),
           pendingOrders: current.pendingOrders,
           timeframe: batch.timeframe,
-        });
+        };
+        const coarse = batch.resolved ?? matchSimEventsForCandles(params);
 
-        if (events.length === 0) continue;
+        if (coarse.events.length === 0) {
+          commitBatch();
+          continue;
+        }
 
         setBusyCount((count) => count + 1);
         try {
+          if (!batch.resolved && coarse.notifications.some(n => n.closeReason === 'TP_SL_CONFLICT_SL')) {
+            const controller = new AbortController();
+            detailRequest.current = controller;
+            setCheckingIntrabar(true);
+            const timer = setTimeout(() => controller.abort(), 10_000);
+            try {
+              batch.resolved = await resolveSimConflicts(params, coarse, controller.signal);
+            } finally {
+              clearTimeout(timer);
+              detailRequest.current = null;
+              if (mountedRef.current) setCheckingIntrabar(false);
+            }
+            if (!mountedRef.current) return;
+          }
+          // Retries must submit the same prices and times, even after a data refresh.
+          const { events, notifications } = batch.resolved ?? coarse;
           const response = await settleSimEvents(events);
+          commitBatch();
+          const lastBatchBar = batch.candles[batch.candles.length - 1];
+          if (
+            lastBatchBar &&
+            Number.isFinite(lastBatchBar.close) &&
+            lastBatchBar.close > 0
+          ) {
+            const batchMarkKey = simMarkKey(
+              batch.market,
+              batch.symbol,
+              batch.quoteSource
+            );
+            scopeReplayQuotes.delete(batchMarkKey);
+            scopeReplayQuotes.set(batchMarkKey, {
+              price: lastBatchBar.close,
+              time: batch.watermarkMs,
+            });
+            persistScopeReplayQuotesToSession();
+          }
           if (!mountedRef.current) return;
           stateRef.current = response.state;
           setState(response.state);
@@ -595,9 +727,13 @@ export function useSimTrading({
       return;
     }
 
+    const scopePrefix = `${market}:${activeQuoteSource}:${symbol}:`;
+    const scopeKey = `${scopePrefix}${timeframe}`;
     const beforeWatermarks = new Map(settledByScope);
     const newlyRevealed = advanceScopeSettlementCursor({
       settledByScope,
+      queuedWatermarks: queuedWatermarksRef.current,
+      deferCommitOnReturn: true,
       market,
       quoteSource: activeQuoteSource,
       symbol,
@@ -609,14 +745,20 @@ export function useSimTrading({
       equityCurve: state.equityCurve,
       mutationInFlight: mutationInFlightRef.current,
     });
-    syncSettledWatermarksToSession(beforeWatermarks);
+    syncSettledWatermarksToStorage(beforeWatermarks);
+
     if (newlyRevealed.length === 0) return;
 
+    const watermarkMs =
+      newlyRevealed[newlyRevealed.length - 1].timestampMs + timeframeMs(timeframe);
+    queuedWatermarksRef.current.set(scopeKey, watermarkMs);
     pendingSettleQueueRef.current.push({
       market,
       quoteSource: activeQuoteSource,
       symbol,
       timeframe,
+      scopeKey,
+      watermarkMs,
       candles: newlyRevealed,
     });
     void drainSettleQueue();
@@ -648,7 +790,19 @@ export function useSimTrading({
           settlingRef.current ||
           (!allowWhenFailed && failedRef.current))
       ) {
-        throw new Error('模拟账户正在结算，请稍后重试');
+        const busyMsg =
+          !allowWhenFailed && failedRef.current
+            ? '存在未完成的撮合结算，请先重试结算或重置账户'
+            : settlingRef.current
+              ? '模拟账户正在结算，请稍后重试'
+              : '模拟操作处理中，请稍候';
+        if (
+          mountedRef.current &&
+          (settlingRef.current || (!allowWhenFailed && failedRef.current))
+        ) {
+          toast.info(busyMsg);
+        }
+        throw new Error(busyMsg);
       }
       if (exclusive) {
         mutationInFlightRef.current = true;
@@ -731,7 +885,7 @@ export function useSimTrading({
           const candidateMark =
             scope === key && currentMarkPrice != null
               ? currentMarkPrice
-              : markPricesByKey[scope];
+              : (markPricesByKey[scope] ?? scopeReplayQuotes.get(scope)?.price);
           if (
             candidateMark != null &&
             Number.isFinite(candidateMark) &&
@@ -751,17 +905,15 @@ export function useSimTrading({
   );
 
   const cancelOrder = useCallback(
-    (orderId: string): Promise<SimStateResponse | null> => {
-      if (mutationInFlightRef.current) return Promise.resolve(null);
-      return runMutation(async () => {
+    (orderId: string): Promise<SimStateResponse | null> =>
+      runMutation(async () => {
         const res = await cancelSimOrder(orderId);
         if (mountedRef.current) {
           stateRef.current = res.state;
           setState(res.state);
         }
         return res.state;
-      }, '撤销模拟挂单失败');
-    },
+      }, '撤销模拟挂单失败'),
     [runMutation]
   );
 
@@ -785,7 +937,8 @@ export function useSimTrading({
             existing.symbol,
             existing.quoteSource
           );
-          const candidateMark = markPricesByKey[scope];
+          const candidateMark =
+            markPricesByKey[scope] ?? scopeReplayQuotes.get(scope)?.price;
           if (
             candidateMark != null &&
             Number.isFinite(candidateMark) &&
@@ -808,9 +961,8 @@ export function useSimTrading({
     (
       positionId: string,
       options?: CloseSimPositionOptions
-    ): Promise<SimPositionMutationResponse | null> => {
-      if (mutationInFlightRef.current) return Promise.resolve(null);
-      return runMutation(async () => {
+    ): Promise<SimPositionMutationResponse | null> =>
+      runMutation(async () => {
         const existing = stateRef.current?.openPositions.find(
           (p) => p.id === positionId
         );
@@ -831,8 +983,7 @@ export function useSimTrading({
           setState(res.state);
         }
         return res;
-      }, '模拟平仓失败');
-    },
+      }, '模拟平仓失败'),
     [markPricesByKey, markTimes, runMutation]
   );
 
@@ -841,9 +992,8 @@ export function useSimTrading({
       market?: SimMarket;
       quoteSource?: SimQuoteSource;
       symbol?: string;
-    }): Promise<SimStateResponse | null> => {
-      if (mutationInFlightRef.current) return Promise.resolve(null);
-      return runMutation(async () => {
+    }): Promise<SimStateResponse | null> =>
+      runMutation(async () => {
         const current = stateRef.current;
         if (!current) return null;
         const targets = current.openPositions.filter(
@@ -875,8 +1025,7 @@ export function useSimTrading({
           setState(res.state);
         }
         return res.state;
-      }, '一键全平失败');
-    },
+      }, '一键全平失败'),
     [markPricesByKey, markTimes, runMutation]
   );
 
@@ -900,6 +1049,7 @@ export function useSimTrading({
         });
         if (input.saveMode === 'archive_reset') {
           pendingSettleQueueRef.current = [];
+          queuedWatermarksRef.current.clear();
           clearStoredSimSessionState();
         }
         if (mountedRef.current) {
@@ -995,6 +1145,7 @@ export function useSimTrading({
           const res = await resetSimAccount();
           failedRef.current = false;
           pendingSettleQueueRef.current = [];
+          queuedWatermarksRef.current.clear();
           clearStoredSimSessionState();
           if (mountedRef.current) {
             setSettlementFailed(false);
@@ -1074,10 +1225,16 @@ export function useSimTrading({
     setInspectedRecord(null);
   }, []);
 
+  const priorHistory = useRef<SimHistory>();
+  const history = useMemo(() => state ? updateSimHistory(
+    state.closedPositions, state.account.initialBalance, state.equityCurve, priorHistory.current
+  ) : undefined, [state]);
+  useEffect(() => { priorHistory.current = history; }, [history]);
+
   const metrics = useMemo<SimAccountMetrics | null>(() => {
     if (!state) return null;
-    return computeAccountMetrics(state, markPricesByKey);
-  }, [state, markPricesByKey]);
+    return computeAccountMetrics(state, markPricesByKey, history);
+  }, [state, markPricesByKey, history]);
 
   const hasActiveExposure =
     (state?.openPositions.length ?? 0) > 0 ||
@@ -1161,11 +1318,13 @@ export function useSimTrading({
     state,
     loading,
     busy: busyCount > 0 || settlementFailed,
+    checkingIntrabar,
     mutating: busyCount > 0,
     settlementFailed,
     retrySettlement,
     error,
     metrics,
+    equityIndex: history?.curve,
     currentMarkPrice,
     markPricesByKey,
     minAllowedBackstepTimeMs,

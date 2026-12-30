@@ -1,3 +1,4 @@
+import { curvePeakAt, curveSampleIndices, indexCurve, type EquityIndex } from './sim-history';
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
@@ -48,6 +49,7 @@ export type { SimNavigateTarget };
 export type SimDrawerTab = 'positions' | 'orders' | 'history' | 'stats' | 'records';
 
 interface SimTradingDrawerProps {
+  equityIndex?: EquityIndex;
   currentMarket: SimMarket;
   currentQuoteSource: SimQuoteSource;
   currentSymbol: string;
@@ -343,11 +345,13 @@ function getPositionBreakevenPrecision(
 }
 
 function SimEquityCurveSvg({
+  equityIndex,
   points,
   initialBalance,
   currentEquity,
   liveTimeMs,
 }: {
+  equityIndex?: EquityIndex;
   points: readonly SimEquityPoint[];
   initialBalance: number;
   currentEquity?: number;
@@ -389,69 +393,18 @@ function SimEquityCurveSvg({
     }
   }, [hoverIdx, tooltipHeight]);
 
-  const data = useMemo<EquityCurveDatum[]>(() => {
-    const raw: Array<{ timeMs: number; equity: number; eventType: string }> = [];
-    for (const pt of points) {
-      if (!Number.isFinite(pt.equity)) continue;
-      raw.push({
-        timeMs: pt.timeMs,
-        equity: pt.equity,
-        eventType: pt.eventType || 'CLOSE',
-      });
-    }
-    const fallbackLiveTime =
-      liveTimeMs != null && Number.isFinite(liveTimeMs) && liveTimeMs > 0
-        ? liveTimeMs
-        : null;
-    if (raw.length === 0) {
-      raw.push({
-        timeMs: fallbackLiveTime ?? Date.now(),
-        equity: initialBalance,
-        eventType: 'INIT',
-      });
-    }
-    if (
-      currentEquity != null &&
-      Number.isFinite(currentEquity) &&
-      Math.abs(raw[raw.length - 1].equity - currentEquity) > 0.01
-    ) {
-      const lastPointTime = raw[raw.length - 1].timeMs;
-      raw.push({
-        timeMs:
-          fallbackLiveTime != null
-            ? Math.max(fallbackLiveTime, lastPointTime)
-            : lastPointTime > 0
-              ? lastPointTime
-              : Date.now(),
-        equity: currentEquity,
-        eventType: 'LIVE',
-      });
-    }
-    if (raw.length === 1) {
-      raw.push({ ...raw[0] });
-    }
-
-    let peak =
-      Number.isFinite(initialBalance) && initialBalance > 0
-        ? initialBalance
-        : raw[0].equity;
-    return raw.map((item) => {
-      if (item.equity > peak) peak = item.equity;
-      const drawdownAmount = Math.max(0, peak - item.equity);
-      const drawdownPct = peak > 0 ? (drawdownAmount / peak) * 100 : 0;
-      const pnl = item.equity - initialBalance;
-      const returnPct = initialBalance > 0 ? (pnl / initialBalance) * 100 : 0;
-      return {
-        timeMs: item.timeMs,
-        equity: item.equity,
-        eventType: item.eventType,
-        pnl,
-        returnPct,
-        drawdownAmount,
-        drawdownPct,
-      };
-    });
-  }, [points, initialBalance, currentEquity, liveTimeMs]);
+  const index = useMemo(() => equityIndex ?? indexCurve(points, initialBalance),
+    [equityIndex, points, initialBalance]);
+  const last = index.points.at(-1) ?? {
+    timeMs: liveTimeMs ?? Date.now(), equity: initialBalance, eventType: 'INIT',
+  };
+  const live = currentEquity != null && Number.isFinite(currentEquity) &&
+    Math.abs(last.equity - currentEquity) > 0.01
+    ? { timeMs: Math.max(liveTimeMs ?? 0, last.timeMs), equity: currentEquity, eventType: 'LIVE' }
+    : null;
+  const lastDatum = live ?? last;
+  const count = Math.max(2, index.points.length + Number(!!live));
+  const at = (i: number) => index.points[i] ?? (i === 0 ? last : lastDatum);
 
   const { width, height } = size;
   const padLeft = 64;
@@ -461,9 +414,8 @@ function SimEquityCurveSvg({
   const plotW = Math.max(12, width - padLeft - padRight);
   const plotH = Math.max(40, height - padTop - padBottom);
 
-  const values = data.map((d) => d.equity);
-  const minVal = Math.min(initialBalance, ...values);
-  const maxVal = Math.max(initialBalance, ...values);
+  const minVal = Math.min(index.min, lastDatum.equity);
+  const maxVal = Math.max(index.peak, lastDatum.equity);
   const rawSpan = maxVal - minVal;
   const padSpan =
     rawSpan > 1 ? rawSpan * 0.14 : Math.max(100, initialBalance * 0.02);
@@ -472,18 +424,24 @@ function SimEquityCurveSvg({
   const ySpan = Math.max(1e-6, yMax - yMin);
 
   const toX = (idx: number) =>
-    padLeft + (data.length <= 1 ? 0 : (idx / (data.length - 1)) * plotW);
+    padLeft + (idx / (count - 1)) * plotW;
   const toY = (val: number) => padTop + ((yMax - val) / ySpan) * plotH;
 
-  const linePath = data
-    .map((d, i) => `${i === 0 ? 'M' : 'L'} ${toX(i).toFixed(1)} ${toY(d.equity).toFixed(1)}`)
-    .join(' ');
+  const sampled = useMemo(() => curveSampleIndices(index, plotW), [index, plotW]);
+  const historyPath = useMemo(() => {
+    if (!sampled.length) return `M ${padLeft} ${toY(initialBalance)}`;
+    return sampled.map(i =>
+      `${i === 0 ? 'M' : 'L'} ${toX(i).toFixed(1)} ${toY(index.points[i].equity).toFixed(1)}`
+    ).join(' ');
+  }, [sampled, index, count, plotW, plotH, yMax, ySpan, initialBalance]);
+  const linePath = live || index.points.length < 2
+    ? `${historyPath} L ${toX(count - 1)} ${toY(lastDatum.equity)}`
+    : historyPath;
   const baseY = toY(initialBalance);
-  const lastDatum = data[data.length - 1];
   const isUp = lastDatum.equity >= initialBalance;
   const strokeColor = isUp ? 'var(--accent-green)' : 'var(--accent-red)';
   const gradId = `simCurveGrad-${uid}`;
-  const areaPath = `${linePath} L ${toX(data.length - 1).toFixed(1)} ${(padTop + plotH).toFixed(1)} L ${toX(0).toFixed(1)} ${(padTop + plotH).toFixed(1)} Z`;
+  const areaPath = `${linePath} L ${toX(count - 1).toFixed(1)} ${(padTop + plotH).toFixed(1)} L ${toX(0).toFixed(1)} ${(padTop + plotH).toFixed(1)} Z`;
 
   const yTicks = useMemo(() => {
     const mid = (yMin + yMax) / 2;
@@ -502,11 +460,21 @@ function SimEquityCurveSvg({
       return;
     }
     const ratio = Math.max(0, Math.min(1, (relX - padLeft) / plotW));
-    const idx = Math.round(ratio * (data.length - 1));
-    setHoverIdx(Math.max(0, Math.min(data.length - 1, idx)));
+    setHoverIdx(Math.round(ratio * (count - 1)));
   };
 
-  const hovered = hoverIdx != null ? data[hoverIdx] : null;
+  let hovered: EquityCurveDatum | null = null;
+  if (hoverIdx != null && hoverIdx < count) {
+    const point = at(hoverIdx);
+    const peak = Math.max(curvePeakAt(index, hoverIdx), point.equity);
+    const drawdownAmount = peak - point.equity;
+    const pnl = point.equity - initialBalance;
+    hovered = {
+      ...point, pnl, drawdownAmount,
+      drawdownPct: peak > 0 ? drawdownAmount / peak * 100 : 0,
+      returnPct: initialBalance > 0 ? pnl / initialBalance * 100 : 0,
+    };
+  }
   const hoveredX = hoverIdx != null ? toX(hoverIdx) : 0;
   const hoveredY = hovered != null ? toY(hovered.equity) : 0;
   const tooltipMargin = 4;
@@ -526,11 +494,11 @@ function SimEquityCurveSvg({
     : hoveredY - 12;
   const tooltipTop = Math.max(tooltipMargin, Math.min(maxTooltipTop, rawTooltipTop));
 
-  const firstTimeLabel = formatShortTimeTick(data[0]?.timeMs);
+  const firstTimeLabel = formatShortTimeTick(at(0).timeMs);
   const lastTimeLabel = formatShortTimeTick(lastDatum?.timeMs);
   const midTimeLabel =
-    data.length >= 4
-      ? formatShortTimeTick(data[Math.floor(data.length / 2)].timeMs)
+    count >= 4
+      ? formatShortTimeTick(at(Math.floor(count / 2)).timeMs)
       : '';
 
   return (
@@ -605,7 +573,7 @@ function SimEquityCurveSvg({
         {/* Subtle end dot when not hovering */}
         {hovered == null && (
           <circle
-            cx={toX(data.length - 1)}
+            cx={toX(count - 1)}
             cy={toY(lastDatum.equity)}
             r={3.5}
             fill={strokeColor}
@@ -747,6 +715,7 @@ function SimEquityCurveSvg({
 }
 
 export function SimTradingDrawer({
+  equityIndex,
   currentMarket,
   currentQuoteSource,
   currentSymbol,
@@ -2114,6 +2083,7 @@ export function SimTradingDrawer({
                 <div className="sim-curve-svg-wrap">
                   <SimEquityCurveSvg
                     points={state?.equityCurve ?? []}
+                    equityIndex={equityIndex}
                     initialBalance={state?.account.initialBalance ?? 10000}
                     currentEquity={metrics?.equity}
                     liveTimeMs={replayCursorMs}

@@ -15,20 +15,40 @@ import type {
   SimSide,
 } from './sim-types';
 
+// Each API response supplies a new immutable curve. Share the index between
+// replay steps and queued settlements without keeping old snapshots alive.
+const partialCloseIndexes = new WeakMap<readonly SimEquityPoint[], ReadonlyMap<string, number>>();
+
 export function getLastPartialCloseTimes(
   equityCurve: readonly SimEquityPoint[] | undefined
-): Map<string, number> {
+): ReadonlyMap<string, number> {
+  const cached = equityCurve && partialCloseIndexes.get(equityCurve);
+  if (cached) return cached;
   const times = new Map<string, number>();
   for (const point of equityCurve ?? []) {
     if (point.refId && point.eventType === 'PARTIAL_CLOSE') {
       times.set(point.refId, point.timeMs);
     }
   }
+  if (equityCurve) partialCloseIndexes.set(equityCurve, times);
   return times;
 }
 
 export interface AdvanceScopeSettlementParams {
   settledByScope: Map<string, number>;
+  /**
+   * Optional in-flight/queued watermarks (not yet committed to persistent storage).
+   * Included when determining `prev` so already-queued bars are not re-enqueued,
+   * while `settledByScope` itself only advances after settlement succeeds when
+   * `deferCommitOnReturn` is true.
+   */
+  queuedWatermarks?: ReadonlyMap<string, number>;
+  /**
+   * When true, do not advance `settledByScope` when returning a non-empty bar
+   * batch to settle; the caller commits `settledByScope` only after settlement
+   * succeeds (or yields zero events).
+   */
+  deferCommitOnReturn?: boolean;
   market: SimMarket;
   quoteSource?: SimQuoteSource;
   symbol: string;
@@ -41,15 +61,32 @@ export interface AdvanceScopeSettlementParams {
   mutationInFlight?: boolean;
 }
 
+export function lastScopeSettlement(
+  watermarks: ReadonlyMap<string, number>,
+  scopePrefix: string
+): number | undefined {
+  let latest: number | undefined;
+  for (const [key, time] of watermarks) {
+    if (key.startsWith(scopePrefix) && (latest == null || time > latest)) latest = time;
+  }
+  return latest;
+}
+
 /**
  * Advances the per-scope settlement watermark (`${market}:${quoteSource}:${symbol}:${timeframe}`)
  * and returns the revealed closed candles in `(prevSettledMs, effectiveCursorMs]` that must be
  * matched. Preserves separate watermarks across quote sources and symbols so switching away,
  * stepping replay forward, and switching back catches up every missed bar without dropping
  * TP/SL/liquidation triggers.
+ *
+ * When a scope has no prior watermark (`prev === undefined`, e.g. fresh storage on a restored
+ * replay cursor), anchors to the current closed cursor instead of rewinding to `openedAtMs` so
+ * later-added or trailed SL/TP levels are never applied retroactively to historical bars.
  */
 export function advanceScopeSettlementCursor({
   settledByScope,
+  queuedWatermarks,
+  deferCommitOnReturn = false,
   market,
   quoteSource,
   symbol,
@@ -98,18 +135,19 @@ export function advanceScopeSettlementCursor({
     }
   }
 
-  // Always derive the baseline watermark from the highest settled timestamp across
-  // all timeframes of the exact same (market, quoteSource, symbol) so round-trip
-  // timeframe switches never replay already-settled bars against an updated SL/TP,
-  // and rewinds clamp higher-watermark sibling timeframes as well.
-  let prev: number | undefined;
-  for (const [k, ts] of settledByScope.entries()) {
-    if (k.startsWith(scopePrefix)) {
-      if (prev === undefined || ts > prev) {
-        prev = ts;
-      }
-    }
-  }
+  // Always derive the baseline watermark from the highest settled (or queued)
+  // timestamp across all timeframes of the exact same (market, quoteSource, symbol)
+  // so round-trip timeframe switches never replay already-settled bars against an
+  // updated SL/TP, and rewinds clamp higher-watermark sibling timeframes as well.
+  const committed = lastScopeSettlement(settledByScope, scopePrefix);
+  const queued = queuedWatermarks && lastScopeSettlement(queuedWatermarks, scopePrefix);
+  const prev = queued != null && (committed == null || queued > committed) ? queued : committed;
+
+  // A re-render, timeframe switch or rewind must never promote a pending
+  // batch to a successful settlement. Only rewind confirmed progress.
+  const pending = prev !== committed;
+  if (pending && prev !== undefined && replayCursorMs <= prev &&
+      (committed === undefined || replayCursorMs >= committed)) return [];
 
   // Rewind or reset replay to an earlier cursor: reset this scope & instrument watermark.
   if (prev !== undefined && replayCursorMs < prev) {
@@ -130,28 +168,23 @@ export function advanceScopeSettlementCursor({
   }
 
   if (prev === undefined) {
-    if (earliestActiveMs == null) {
-      if (end > 0) {
-        settledByScope.set(scopeKey, candles[end - 1].timestampMs + intervalMs);
-      }
-      return [];
-    }
-    if (replayCursorMs <= earliestActiveMs) {
+    // Anchor fresh scope watermark to the latest revealed closed bar boundary
+    // (never retroactively replaying historical bars against later-modified SL/TP
+    // and never advancing onto an unclosed synthetic higher-TF bar).
+    if (end > 0) {
+      settledByScope.set(scopeKey, candles[end - 1].timestampMs + intervalMs);
+    } else if (earliestActiveMs != null && replayCursorMs <= earliestActiveMs) {
       settledByScope.set(scopeKey, replayCursorMs);
-      return [];
     }
-    if (effectiveCursorMs <= earliestActiveMs) {
-      return [];
-    }
-    prev = earliestActiveMs;
-  } else {
-    if (replayCursorMs === prev) {
-      settledByScope.set(scopeKey, prev);
-      return [];
-    }
-    if (effectiveCursorMs <= prev) {
-      return [];
-    }
+    return [];
+  }
+
+  if (replayCursorMs === prev) {
+    settledByScope.set(scopeKey, prev);
+    return [];
+  }
+  if (effectiveCursorMs <= prev) {
+    return [];
   }
 
   const settleAfterMs =
@@ -167,15 +200,22 @@ export function advanceScopeSettlementCursor({
     return [];
   }
 
-  settledByScope.set(scopeKey, candles[end - 1].timestampMs + intervalMs);
+  const nextWatermarkMs = candles[end - 1].timestampMs + intervalMs;
 
-  if (earliestActiveMs == null && !mutationInFlight) {
+  if (earliestActiveMs == null && !mutationInFlight && !pending) {
+    settledByScope.set(scopeKey, nextWatermarkMs);
     return [];
+  }
+
+  if (!deferCommitOnReturn) {
+    settledByScope.set(scopeKey, nextWatermarkMs);
   }
   return candles.slice(start, end);
 }
 
 export interface MatchSimEventsParams {
+  /** Last confirmed close on this instrument, possibly inside a larger bar. */
+  settledThroughMs?: number;
   market: SimMarket;
   quoteSource?: SimQuoteSource;
   symbol: string;
@@ -233,7 +273,9 @@ function evaluatePositionExitOnCandle(
   // An aggregate candle may include extremes from before the entry. Only
   // its close is guaranteed to be post-entry when switching to a larger interval.
   const midBar = !isSameBarFill && pos.openedAtMs > candle.timestampMs;
-  const start = isSameBarFill || midBar ? pos.entryPrice : candle.open;
+  // The entry is not an opening print for a later trailing stop. On an
+  // overlapping bar there is no known gap price, only a confirmed close.
+  const start = isSameBarFill ? pos.entryPrice : candle.open;
   const adverse = midBar ? candle.close : long ? candle.low : candle.high;
   const favorable = midBar ? candle.close : long ? candle.high : candle.low;
   const crossesLoss = (price: number, level: number) =>
@@ -246,10 +288,10 @@ function evaluatePositionExitOnCandle(
 
   // The opening print is known. A gap can skip the stop entirely, but
   // on a continuous move a protective stop is reached before liquidation.
-  if (hitLiq && crossesLoss(start, liqPrice)) {
+  if (!midBar && hitLiq && crossesLoss(start, liqPrice)) {
     return { closeReason: 'LIQUIDATION', exitPrice: start };
   }
-  if (hitTP && crossesProfit(start, tpPrice)) {
+  if (!midBar && hitTP && crossesProfit(start, tpPrice)) {
     return { closeReason: 'TP', exitPrice: start };
   }
   if (hitLiq && (!hitSL || crossesLoss(slPrice, liqPrice))) {
@@ -258,7 +300,7 @@ function evaluatePositionExitOnCandle(
   if (hitSL) {
     return {
       closeReason: hitTP ? 'TP_SL_CONFLICT_SL' : 'SL',
-      exitPrice: crossesLoss(start, slPrice) ? start : slPrice,
+      exitPrice: !midBar && crossesLoss(start, slPrice) ? start : slPrice,
     };
   }
   // For an intrabar limit fill the favorable wick could have come first.
@@ -277,6 +319,7 @@ function evaluatePositionExitOnCandle(
 }
 
 export function matchSimEventsForCandles({
+  settledThroughMs = 0,
   market,
   quoteSource,
   symbol,
@@ -320,7 +363,7 @@ export function matchSimEventsForCandles({
       liqPrice: pos.liqPrice,
       tpPrice: pos.tpPrice,
       slPrice: pos.slPrice,
-      openedAtMs: pos.openedAtMs,
+      openedAtMs: Math.max(pos.openedAtMs, settledThroughMs),
     }));
 
   if (activePending.length === 0 && activePositions.length === 0) {
@@ -337,6 +380,7 @@ export function matchSimEventsForCandles({
         ? intervalMs
         : timeframeMs(timeframe ?? candle.interval);
     const barCloseMs = candle.timestampMs + barDurationMs;
+    if (barCloseMs <= settledThroughMs) continue;
 
     // Step 1: Check PENDING limit / stop orders created strictly before this bar closed
     for (let i = activePending.length - 1; i >= 0; i -= 1) {
@@ -344,7 +388,7 @@ export function matchSimEventsForCandles({
       if (order.createdAtMs >= barCloseMs) continue;
 
       const isStopOrder = order.orderType === 'STOP';
-      const isMidBarOrder = order.createdAtMs > candle.timestampMs;
+      const isMidBarOrder = Math.max(order.createdAtMs, settledThroughMs) > candle.timestampMs;
       let fillPrice: number | null = null;
 
       if (isStopOrder) {

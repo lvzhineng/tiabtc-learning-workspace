@@ -28,6 +28,8 @@ import {
 } from '../src/features/sim-trading/sim-math';
 import {
   advanceScopeSettlementCursor,
+  getLastPartialCloseTimes,
+  lastScopeSettlement,
   matchSimEventsForCandles,
 } from '../src/features/sim-trading/sim-matcher';
 import {
@@ -36,6 +38,9 @@ import {
   placeSimOrder,
 } from '../src/api/sim-trading-api';
 import { clearStoredSimSessionState } from '../src/features/sim-trading/useSimTrading';
+import { resolveSimConflicts } from '../src/features/sim-trading/sim-intrabar';
+import { curvePeakAt, curveSampleIndices, statsWithLiveEquity, updateSimHistory } from '../src/features/sim-trading/sim-history';
+import { roundPrice } from '../src/chart/sim-overlay-helpers';
 
 const BASE_MS = Date.UTC(2025, 0, 1, 0, 0, 0);
 const BAR_MS = 5 * 60_000;
@@ -297,6 +302,47 @@ test('computeSizingFromRisk and computeOrderPreview handle margin mode, risk mod
   expect(insufficientMargin.notional).toBeCloseTo(5000, 6);
 });
 
+test('incremental totals handle partial fills, out-of-order closes, transient drawdowns and reset', () => {
+  const closed: SimPosition[] = [];
+  const points = [makeEquityPoint(1, BASE_MS, 10000)];
+  let history = updateSimHistory(closed, 10000, points.slice());
+  for (let i = 1; i <= 80; i++) {
+    const pnl = (i % 3 - 1) * 50;
+    const pos = makePosition({ id: String(i), status: 'CLOSED', realizedPnl: pnl, closeFee: 1 });
+    const partial = i % 5 === 0;
+    if (!partial) closed.splice(i % 7 ? 0 : closed.length, 0, pos);
+    const point = makeEquityPoint(i + 1, BASE_MS - i * BAR_MS, 10000 + (i % 8) * 100);
+    points.push({ ...point, eventType: partial ? 'PARTIAL_CLOSE' : 'MANUAL', refId: pos.id });
+    history = updateSimHistory(closed.slice(), 10000, points.slice(), history);
+    for (const live of [7000, 15000, 10600]) {
+      expect(statsWithLiveEquity(history, live)).toEqual(computeClosedStats(closed, 10000, points, live));
+    }
+  }
+  expect(history.totals.tradeCount).toBe(64);
+  expect(statsWithLiveEquity(history, 10600).maxDrawdownAmount).toBe(700);
+  const fresh = updateSimHistory([], 10000, [makeEquityPoint(999, BASE_MS, 10000)], history);
+  expect(statsWithLiveEquity(fresh)).toMatchObject({ tradeCount: 0, maxDrawdownAmount: 0, totalFees: 0 });
+});
+
+test('large curves retain extrema, exact tooltip peaks and bounded SVG samples across appends', () => {
+  const points = Array.from({ length: 150_000 }, (_, i) =>
+    makeEquityPoint(i + 1, BASE_MS + i, i === 131072 ? 20000 : i === 131073 ? 4000 : 10000));
+  const first = updateSimHistory([], 10000, points.slice(0, 131072));
+  const next = updateSimHistory([], 10000, points, first);
+  const index = next.curve;
+  expect(first.curve.maxDrawdownAmount).toBe(0);
+  expect(index.maxDrawdownPct).toBe(80);
+  expect(index.maxDrawdownAmount).toBe(16000);
+  expect(curvePeakAt(index, 131071)).toBe(10000);
+  expect(curvePeakAt(index, 131073)).toBe(20000);
+  expect(curvePeakAt(index, 149999)).toBe(20000);
+  const samples = curveSampleIndices(index, 600);
+  expect(samples.length).toBeLessThanOrEqual(1202);
+  expect(samples).toEqual([...samples].sort((a, b) => a - b));
+  expect(samples).toEqual(expect.arrayContaining([0, 131072, 131073, 149999]));
+  expect(updateSimHistory([], 10000, points.slice(), next).curve).toBe(index);
+});
+
 test('computeClosedStats and computeAccountMetrics aggregate across Perpetual and CFD markets', () => {
   const closedPositions = [
     makePosition({
@@ -396,6 +442,87 @@ test('computeClosedStats and computeAccountMetrics aggregate across Perpetual an
   // Zero-loss profitFactor should be null (JSON-safe)
   const noLossStats = computeClosedStats([closedPositions[0]], 10000, equityCurve.slice(0, 2));
   expect(noLossStats.profitFactor).toBeNull();
+});
+
+const dualBar = makeCandle(0, { open: 100, high: 105, low: 95, close: 100 });
+const dualLong = makePosition({ entryPrice: 100, slPrice: 96, tpPrice: 104, liqPrice: 90 });
+const dualParams = {
+  market: 'perpetual' as const, symbol: 'BTCUSDT', candles: [dualBar],
+  openPositions: [dualLong], pendingOrders: [] as SimOrder[],
+};
+function minutesFor(parent: Candlestick, count: number, firstHigh: number, firstLow: number): Candlestick[] {
+  return Array.from({ length: count }, (_, i) => ({
+    ...parent, interval: '1', timestampMs: parent.timestampMs + i * 60_000,
+    high: i === firstHigh ? parent.high : 100, low: i === firstLow ? parent.low : 100,
+  }));
+}
+function resolveBars(params: Parameters<typeof matchSimEventsForCandles>[0], load: NonNullable<Parameters<typeof resolveSimConflicts>[3]>) {
+  return resolveSimConflicts(params, matchSimEventsForCandles(params), new AbortController().signal, load);
+}
+
+test('one minute request resolves opposite sides, preserves unrelated exits and never queries single hits', async () => {
+  let calls = 0;
+  const short = makePosition({ id: 'short', side: 'SHORT', entryPrice: 100, slPrice: 104, tpPrice: 96, liqPrice: 110 });
+  const other = { ...dualLong, id: 'other', tpPrice: null };
+  for (const profitFirst of [true, false]) {
+    const result = await resolveBars({ ...dualParams, openPositions: [dualLong, short, other] }, async bar => {
+      calls++;
+      return minutesFor(bar, 5, profitFirst ? 1 : 3, profitFirst ? 3 : 1);
+    });
+    expect(result.events).toMatchObject([
+      { positionId: 'short', closeReason: profitFirst ? 'SL' : 'TP', timeMs: BASE_MS + 120_000 },
+      { positionId: dualLong.id, closeReason: profitFirst ? 'TP' : 'SL', timeMs: BASE_MS + 120_000 },
+      { positionId: 'other', closeReason: 'SL', timeMs: BASE_MS + BAR_MS },
+    ]);
+  }
+  await resolveBars({ ...dualParams, openPositions: [other] }, async () => { calls++; return []; });
+  expect(calls).toBe(2);
+});
+
+test('higher timeframe conflicts drill down only inside the ambiguous hour and keep CFD source', async () => {
+  for (const quoteSource of ['gate', 'exness'] as const) {
+    const day: Candlestick = { ...dualBar, interval: 'D', symbol: 'XAUUSD' };
+    const calls: unknown[] = [];
+    const result = await resolveBars({
+      market: 'cfd', quoteSource, symbol: day.symbol, timeframe: 'D', candles: [day],
+      openPositions: [{ ...dualLong, market: 'cfd', quoteSource, symbol: day.symbol }], pendingOrders: [],
+    }, async (parent, interval, source) => {
+      calls.push([parent.timestampMs, interval, source]);
+      if (interval === '1') return minutesFor(parent, 60, 2, 50);
+      return Array.from({ length: 24 }, (_, i) => ({
+        ...parent, interval, timestampMs: BASE_MS + i * 3600_000,
+        high: i === 8 ? 105 : 100, low: i === 8 ? 95 : 100,
+      }));
+    });
+    expect(calls).toEqual([[BASE_MS, '60', quoteSource], [BASE_MS + 8 * 3600_000, '1', quoteSource]]);
+    expect(result.events).toMatchObject([{ closeReason: 'TP', timeMs: BASE_MS + 8 * 3600_000 + 180_000 }]);
+  }
+});
+
+test('breakout order ignores pre-entry low and keeps the fill before its exit', async () => {
+  const order = makeOrder({ orderType: 'STOP', limitPrice: 102, slPrice: 96, tpPrice: 104 });
+  const result = await resolveBars({ ...dualParams, openPositions: [], pendingOrders: [order] },
+    async bar => minutesFor(bar, 5, 3, 0));
+  expect(result.events).toMatchObject([
+    { type: 'FILL_ORDER', timeMs: BASE_MS + 240_000, fillPrice: 102 },
+    { type: 'CLOSE_POSITION', timeMs: BASE_MS + 240_000, closeReason: 'TP', exitPrice: 104 },
+  ]);
+});
+
+test('missing, stale, future or still ambiguous minute bars retain a conservative stop', async () => {
+  const bars = minutesFor(dualBar, 5, 0, 4);
+  for (const load of [
+    async () => { throw new Error('offline'); },
+    async () => bars.filter((_, i) => i !== 1),
+    async () => bars.map(b => ({ ...b, symbol: 'ETHUSDT' })),
+    async () => bars.map(b => ({ ...b, high: 106 })),
+    async () => bars.concat({ ...bars[0], timestampMs: BASE_MS + BAR_MS }),
+    async () => minutesFor(dualBar, 5, 1, 1),
+  ]) {
+    const result = await resolveBars(dualParams, load);
+    expect(result.events).toMatchObject([{ closeReason: 'TP_SL_CONFLICT_SL', exitPrice: 96 }]);
+    expect(result.notifications[0].message).toMatch(/仍双触|行情缺失/);
+  }
 });
 
 test('matchSimEventsForCandles fills limit orders with gap handling and skips creation bar', () => {
@@ -684,6 +811,30 @@ test('matchSimEventsForCandles settles partial-bar entries when higher-TF bar cl
   ]);
 });
 
+test('switching to 1h cannot apply edited stops or orders to an already settled 15m wick', () => {
+  const t = BASE_MS + 3600_000;
+  const marks = new Map([
+    ['perpetual:bybit:BTCUSDT:15', t + 30 * 60_000],
+    ['perpetual:bybit:BTCUSDT:60', t],
+    ['perpetual:bybit:ETHUSDT:15', t + 3600_000],
+  ]);
+  const pos = makePosition({ openedAtMs: BASE_MS, entryPrice: 100, slPrice: 103, liqPrice: 90.5 });
+  const order = makeOrder({ createdAtMs: BASE_MS, limitPrice: 99 });
+  const bar = { ...makeCandle(0, { open: 100, high: 108, low: 98, close: 106 }),
+    interval: '60' as const, timestampMs: t };
+  const params = {
+    market: 'perpetual' as const, symbol: 'BTCUSDT', timeframe: '60' as const,
+    settledThroughMs: lastScopeSettlement(marks, 'perpetual:bybit:BTCUSDT:'),
+    openPositions: [pos], pendingOrders: [order],
+  };
+  expect(matchSimEventsForCandles({ ...params, candles: [bar] }).events).toEqual([]);
+  expect(matchSimEventsForCandles({ ...params, candles: [{ ...bar, close: 102 }] }).events)
+    .toEqual([expect.objectContaining({ closeReason: 'SL', exitPrice: 103 })]);
+  const next = { ...bar, timestampMs: t + 3600_000, open: 106 };
+  expect(matchSimEventsForCandles({ ...params, candles: [bar, next] }).events)
+    .toContainEqual(expect.objectContaining({ orderId: order.id, type: 'FILL_ORDER' }));
+});
+
 test('matchSimEventsForCandles isolates markets and symbols', () => {
   const cfdPos = makePosition({
     id: 'cfd-1',
@@ -873,7 +1024,13 @@ test('quoteSource normalization, simMarkKey, account metrics, and chart overlay 
     'cfd:XAUUSD': 2610,
   });
   expect(gateOnly.unrealizedPnl).toBeCloseTo(10, 6);
-  expect(gateOnly.unpricedSymbols).toEqual(['XAUUSD']);
+  expect(gateOnly.unpricedSymbols).toEqual(['Exness XAUUSD']);
+
+  // Exness price alone disambiguates Gate XAUUSD as unpriced when mixed sources exist.
+  const exnessOnly = computeAccountMetrics(state, {
+    [simMarkKey('cfd', 'XAUUSD', 'exness')]: 2607,
+  });
+  expect(exnessOnly.unpricedSymbols).toEqual(['Gate XAUUSD']);
 
   // Distinct Gate & Exness prices are evaluated independently without cross-bleed.
   const bothPriced = computeAccountMetrics(state, {
@@ -1310,9 +1467,15 @@ test('advanceScopeSettlementCursor handles empty watermark fallback, rewind rese
     },
   ];
 
-  // Empty map (e.g. reload or remount) falls back to earliest active partialClose/createdAtMs (= t1)
+  // Empty map (e.g. fresh storage on a restored replay cursor at t3 > openedAtMs)
+  // anchors to t3 instead of retroactively replaying [t0, t3] against later-modified SL/TP.
   const freshMap = new Map<string, number>();
-  const catchup = advanceScopeSettlementCursor({
+  const partialTimes = getLastPartialCloseTimes(equityCurve);
+  expect(getLastPartialCloseTimes(equityCurve)).toBe(partialTimes);
+  expect(getLastPartialCloseTimes([...equityCurve, { ...equityCurve[0], timeMs: t2 }])
+    .get(pos.id)).toBe(t2);
+  expect(partialTimes.get(pos.id)).toBe(t1);
+  const initialAnchor = advanceScopeSettlementCursor({
     settledByScope: freshMap,
     market: 'cfd',
     quoteSource: 'exness',
@@ -1324,11 +1487,42 @@ test('advanceScopeSettlementCursor handles empty watermark fallback, rewind rese
     pendingOrders: [ord],
     equityCurve,
   });
-  expect(catchup.map((b) => b.timestampMs)).toEqual([
-    bar2.timestampMs,
-    bar3.timestampMs,
-  ]);
+  expect(initialAnchor).toEqual([]);
   expect(freshMap.get('cfd:exness:XAUUSD:5')).toBe(t3);
+
+  // Subsequent forward bar after initial anchor DOES settle cleanly
+  const bar4 = makeCandle(4, { open: 107, high: 110, low: 106, close: 109 }, 'XAUUSD');
+  const t4 = bar4.timestampMs + BAR_MS;
+  const nextStep = advanceScopeSettlementCursor({
+    settledByScope: freshMap,
+    market: 'cfd',
+    quoteSource: 'exness',
+    symbol: 'XAUUSD',
+    timeframe: '5',
+    replayCursorMs: t4,
+    candles: [bar0, bar1, bar2, bar3, bar4],
+    openPositions: [pos],
+    pendingOrders: [ord],
+    equityCurve,
+  });
+  expect(nextStep.map((b) => b.timestampMs)).toEqual([bar4.timestampMs]);
+  expect(freshMap.get('cfd:exness:XAUUSD:5')).toBe(t4);
+
+  // Rewind back to t3 to verify sibling timeframe switch & rewind clamping
+  expect(
+    advanceScopeSettlementCursor({
+      settledByScope: freshMap,
+      market: 'cfd',
+      quoteSource: 'exness',
+      symbol: 'XAUUSD',
+      timeframe: '5',
+      replayCursorMs: t3,
+      candles: [bar0, bar1, bar2, bar3],
+      openPositions: [pos],
+      pendingOrders: [ord],
+      equityCurve,
+    })
+  ).toEqual([]);
 
   // Switching timeframe on the same instrument/source reuses t3 and does NOT replay settled bars
   const bar60: Candlestick = {
@@ -2507,12 +2701,17 @@ test('advanceScopeSettlementCursor prevents replay across round-trip timeframe s
   expect(reverseMap.get('perpetual:bybit:BTCUSDT:60')).toBe(h11);
 });
 
-test('clearStoredSimSessionState removes persisted replay quotes and settled watermarks safely', () => {
+test('clearStoredSimSessionState removes persisted replay quotes and localStorage/sessionStorage watermarks safely', () => {
   const originalWindow = globalThis.window;
-  const store = new Map<string, string>([
+  const sessionStore = new Map<string, string>([
     ['tiabtc-sim-replay-quotes-v1', '{"pos-1":{"price":100,"time":1700000000000}}'],
+    ['tiabtc-sim-scope-quotes-v1', '{"perpetual:bybit:BTCUSDT":{"price":100,"time":1700000000000}}'],
     ['tiabtc-sim-settled-watermarks-v1', '{"perpetual:bybit:BTCUSDT:15":1700000000000}'],
     ['unrelated-key', 'keep'],
+  ]);
+  const localStore = new Map<string, string>([
+    ['tiabtc-sim-settled-watermarks-v1', '{"perpetual:bybit:BTCUSDT:15":1700000000000}'],
+    ['keep-local', 'yes'],
   ]);
 
   try {
@@ -2521,21 +2720,32 @@ test('clearStoredSimSessionState removes persisted replay quotes and settled wat
       value: {
         sessionStorage: {
           removeItem: (k: string) => {
-            store.delete(k);
+            sessionStore.delete(k);
+          },
+        },
+        localStorage: {
+          removeItem: (k: string) => {
+            localStore.delete(k);
           },
         },
       },
     });
     clearStoredSimSessionState();
-    expect(store.has('tiabtc-sim-replay-quotes-v1')).toBe(false);
-    expect(store.has('tiabtc-sim-settled-watermarks-v1')).toBe(false);
-    expect(store.get('unrelated-key')).toBe('keep');
+    expect(sessionStore.has('tiabtc-sim-replay-quotes-v1')).toBe(false);
+    expect(sessionStore.has('tiabtc-sim-scope-quotes-v1')).toBe(false);
+    expect(sessionStore.has('tiabtc-sim-settled-watermarks-v1')).toBe(false);
+    expect(sessionStore.get('unrelated-key')).toBe('keep');
+    expect(localStore.has('tiabtc-sim-settled-watermarks-v1')).toBe(false);
+    expect(localStore.get('keep-local')).toBe('yes');
 
-    // Must not throw when sessionStorage getter itself denies access
+    // Must not throw when storage getters deny access
     Object.defineProperty(globalThis, 'window', {
       configurable: true,
       value: {
         get sessionStorage() {
+          throw new Error('SecurityError');
+        },
+        get localStorage() {
           throw new Error('SecurityError');
         },
       },
@@ -2551,4 +2761,143 @@ test('clearStoredSimSessionState removes persisted replay quotes and settled wat
       });
     }
   }
+});
+
+test('advanceScopeSettlementCursor supports deferCommitOnReturn + queuedWatermarks without premature persistence', () => {
+  const bar0 = makeCandle(0, { open: 100, high: 102, low: 98, close: 101 });
+  const bar1 = makeCandle(1, { open: 101, high: 104, low: 94, close: 103 });
+  const bar2 = makeCandle(2, { open: 103, high: 106, low: 102, close: 105 });
+  const t0 = bar0.timestampMs + BAR_MS;
+  const t1 = bar1.timestampMs + BAR_MS;
+  const t2 = bar2.timestampMs + BAR_MS;
+
+  const pos = makePosition({
+    id: 'pos-defer',
+    side: 'LONG',
+    entryPrice: 101,
+    slPrice: 95,
+    openedAtMs: t0,
+  });
+
+  const committed = new Map<string, number>([['perpetual:bybit:BTCUSDT:5', t0]]);
+  const queued = new Map<string, number>();
+
+  // Step 1: bar1 is returned for settlement, but committed watermark stays at t0!
+  const batch1 = advanceScopeSettlementCursor({
+    settledByScope: committed,
+    queuedWatermarks: queued,
+    deferCommitOnReturn: true,
+    market: 'perpetual',
+    symbol: 'BTCUSDT',
+    timeframe: '5',
+    replayCursorMs: t1,
+    candles: [bar0, bar1],
+    openPositions: [pos],
+    pendingOrders: [],
+  });
+  expect(batch1.map((b) => b.timestampMs)).toEqual([bar1.timestampMs]);
+  expect(committed.get('perpetual:bybit:BTCUSDT:5')).toBe(t0);
+
+  // While batch1 is queued, advancing to bar2 only returns bar2 (no duplicate bar1)
+  queued.set('perpetual:bybit:BTCUSDT:5', t1);
+  // Re-render at the same cursor while /settle is pending or failed.
+  expect(advanceScopeSettlementCursor({
+    settledByScope: committed, queuedWatermarks: queued, deferCommitOnReturn: true,
+    market: 'perpetual', symbol: 'BTCUSDT', timeframe: '5', replayCursorMs: t1,
+    candles: [bar0, bar1], openPositions: [pos], pendingOrders: [],
+  })).toEqual([]);
+  expect(committed.get('perpetual:bybit:BTCUSDT:5')).toBe(t0);
+  const batch2 = advanceScopeSettlementCursor({
+    settledByScope: committed,
+    queuedWatermarks: queued,
+    deferCommitOnReturn: true,
+    market: 'perpetual',
+    symbol: 'BTCUSDT',
+    timeframe: '5',
+    replayCursorMs: t2,
+    candles: [bar0, bar1, bar2],
+    openPositions: [pos],
+    pendingOrders: [],
+  });
+  expect(batch2.map((b) => b.timestampMs)).toEqual([bar2.timestampMs]);
+  queued.set('perpetual:bybit:BTCUSDT:5', t2);
+  expect(advanceScopeSettlementCursor({
+    settledByScope: committed, queuedWatermarks: queued, deferCommitOnReturn: true,
+    market: 'perpetual', symbol: 'BTCUSDT', timeframe: '5', replayCursorMs: t1,
+    candles: [bar0, bar1], openPositions: [pos], pendingOrders: [],
+  })).toEqual([]);
+  expect(committed.get('perpetual:bybit:BTCUSDT:5')).toBe(t0);
+
+  // Simulating remount after failed /settle (empty queued map): committed is still t0,
+  // so bar1 and bar2 are NOT silently skipped on return!
+  const retryAfterRemount = advanceScopeSettlementCursor({
+    settledByScope: committed,
+    queuedWatermarks: new Map(),
+    deferCommitOnReturn: true,
+    market: 'perpetual',
+    symbol: 'BTCUSDT',
+    timeframe: '5',
+    replayCursorMs: t2,
+    candles: [bar0, bar1, bar2],
+    openPositions: [pos],
+    pendingOrders: [],
+  });
+  expect(retryAfterRemount.map((b) => b.timestampMs)).toEqual([
+    bar1.timestampMs,
+    bar2.timestampMs,
+  ]);
+});
+
+test('breakeven covers booked fees and partial losses even when the closing fee changes', () => {
+  const long = makePosition({ entryPrice: 100, initialQuantity: 100, quantity: 50,
+    realizedPnl: -5.5, liqPrice: 90.5 });
+  const fee = 0.00055;
+  const buy = evaluatePositionBreakeven(long, 101, fee, 2);
+  expect(buy.canApply).toBe(true);
+  expect(buy.breakevenPrice).toBe(100.17);
+  expect(long.realizedPnl + long.quantity * (buy.breakevenPrice * (1 - fee) - 100)).toBeGreaterThanOrEqual(0);
+  const short = { ...long, side: 'SHORT' as const, liqPrice: 109.5 };
+  expect(evaluatePositionBreakeven(short, 99, 0, 2).breakevenPrice).toBe(99.89);
+  expect(evaluatePositionBreakeven({ ...long, realizedPnl: -2, quantity: 100 }, 101, fee, 2)
+    .breakevenPrice).toBe(100.08);
+  const tight = { ...long, quantity: 100, slPrice: 100.114 };
+  expect(evaluatePositionBreakeven(tight, 100.117, fee, 2).canApply).toBe(false);
+});
+
+test('evaluatePositionBreakeven refuses to move a better trailing SL backwards and roundPrice guards non-positive values', () => {
+  const longBetterSl = evaluatePositionBreakeven(
+    {
+      side: 'LONG',
+      entryPrice: 100,
+      slPrice: 110,
+      tpPrice: 130,
+      liqPrice: 90.5,
+    },
+    115,
+    0.00055,
+    2
+  );
+  expect(longBetterSl.canApply).toBe(false);
+  expect(longBetterSl.disabledReason).toContain('优于保本价');
+
+  const shortBetterSl = evaluatePositionBreakeven(
+    {
+      side: 'SHORT',
+      entryPrice: 100,
+      slPrice: 92,
+      tpPrice: 80,
+      liqPrice: 109.5,
+    },
+    88,
+    0.00055,
+    2
+  );
+  expect(shortBetterSl.canApply).toBe(false);
+  expect(shortBetterSl.disabledReason).toContain('优于保本价');
+
+  expect(roundPrice(-5, 2)).toBe(0);
+  expect(roundPrice(0, 2)).toBe(0);
+  expect(roundPrice(Number.NaN, 2)).toBe(0);
+  expect(roundPrice(Number.POSITIVE_INFINITY, 2)).toBe(0);
+  expect(roundPrice(1.08456, 5)).toBe(1.08456);
 });

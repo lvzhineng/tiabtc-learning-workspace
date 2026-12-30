@@ -83,7 +83,8 @@ async function mockApi(page: Page, requests: string[] = []) {
       const start = params.has('before') ? Number(params.get('before')) - count * step
         : params.has('after') ? Number(params.get('after')) + step : Math.floor(anchor / step) * step - 500 * step;
       const candles = Array.from({ length: count }, (_, index) => ({ timestamp: start + index * step, open: 100, high: 102, low: 99, close: 101, volume: 10 }));
-      response = { candles, source: path.includes('cfd') ? 'gate-cfd' : 'sqlite', volumeAvailable: !path.includes('cfd'), candleVenue: 'bybit' };
+      const source = params.get('source') === 'exness' ? 'exness' : 'gate-cfd';
+      response = { candles, source: path.includes('cfd') ? source : 'sqlite', volumeAvailable: !path.includes('cfd'), candleVenue: 'bybit' };
     } else if (path === '/api/position-review') response = { configured: false, venues: { bitget: false, gate: false }, syncedAt: null, balance: null, positions, tags: [{ id: 1, name: '趋势', color: '#3b82f6' }] };
     else throw new Error(`Unexpected fixture API: ${request.method()} ${path}`);
     await route.fulfill({ json: response });
@@ -176,7 +177,7 @@ test('TradeCanvas replay starts with ArrowRight, isolates bookmarks and never re
   await expect(page.getByText('自由复盘', { exact: true })).toBeVisible();
 });
 
-test('simulation settles once after retry, shares the account with CFD and archives in an isolated database', async ({ page }) => {
+async function withSimServer(run: (port: string) => Promise<void>) {
   const python = process.platform === 'win32' ? '.venv/Scripts/python.exe' : '.venv/bin/python';
   test.skip(!existsSync('../' + python), 'Requires the workspace Python environment');
   // Only simulated trades reach the temporary Python server. Market data stays deterministic.
@@ -194,6 +195,69 @@ finally:
     const lines = createInterface({ input: server.stdout });
     const { value: port } = await lines[Symbol.asyncIterator]().next();
     expect(port).toMatch(/^\d+$/);
+    await run(port!);
+  } finally {
+    server.stdin.end('\n');
+  }
+}
+
+test('dual touch uses only completed minutes, retries the same TP and updates the curve', async ({ page }) => {
+  await withSimServer(async port => {
+    await mockApi(page);
+    let requests = 0;
+    let start = 0;
+    const batches: unknown[] = [];
+    await page.route('**/api/chart/candles?*', async route => {
+      const params = new URL(route.request().url()).searchParams;
+      if (params.get('interval') !== '1') return route.fallback();
+      requests++;
+      start = Number(params.get('after')) + 1;
+      const count = (Number(params.get('cutoff')) - start) / 60_000 + 1;
+      expect(count).toBeGreaterThanOrEqual(5);
+      expect(count).toBeLessThanOrEqual(240);
+      const candles = Array.from({ length: count }, (_, i) => ({
+        timestamp: start + i * 60_000, open: i === 0 ? 100 : 101, high: i === 1 ? 102 : 101,
+        low: i === 3 ? 99 : 100, close: 101, volume: 1,
+      }));
+      return route.fulfill({ json: { candles, source: 'sqlite' } });
+    });
+    await page.route('**/api/sim-trading/**', async route => {
+      const path = new URL(route.request().url()).pathname;
+      if (path.endsWith('/settle')) {
+        batches.push(route.request().postDataJSON().events);
+        if (batches.length === 1) return route.fulfill({ status: 409, json: { error: '模拟重试' } });
+      }
+      await route.fulfill({ response: await route.fetch({ url: `http://127.0.0.1:${port}${path}` }) });
+    });
+    await page.goto('/?tab=review');
+    await expect(page.locator('.chart-readout-bar')).toContainText('Vol:');
+    await page.keyboard.press('ArrowRight');
+    await page.locator('.sim-toolbar-toggle').click();
+    const panel = page.locator('.sim-panel');
+    const drawer = page.locator('.sim-drawer');
+    await panel.getByLabel('止损价格').fill('99');
+    await panel.getByLabel('止盈价格').fill('102');
+    await panel.locator('.sim-submit-btn').click();
+    await expect(drawer.locator('tbody')).toContainText('BTCUSDT');
+    expect(requests).toBe(0);
+    await page.keyboard.press('ArrowRight');
+    await expect(page.locator('.review-banner-error')).toContainText('模拟重试');
+    expect(batches[0]).toMatchObject([{ closeReason: 'TP', timeMs: start + 120_000, exitPrice: 102 }]);
+    await page.locator('.review-banner-error button').click();
+    await expect(drawer).toContainText('当前无持仓');
+    expect(batches).toEqual([batches[0], batches[0]]);
+    expect(requests).toBe(1);
+    await drawer.getByText('本次历史').click();
+    await expect(drawer.locator('tbody')).toContainText('止盈');
+    await drawer.getByText('统计与曲线').click();
+    await expect(drawer.locator('.sim-curve-svg')).toBeVisible();
+    await drawer.locator('.sim-curve-svg').hover();
+    await expect(drawer.locator('.sim-curve-tooltip')).toBeVisible();
+  });
+});
+
+test('simulation settles once after retry, shares the account with CFD and archives in an isolated database', async ({ page }) => {
+  await withSimServer(async port => {
     await mockApi(page);
     let attempts = 0;
     await page.route('**/api/sim-trading/**', async (route) => {
@@ -219,16 +283,33 @@ finally:
     await panel.getByText('按保证金', { exact: true }).click();
     await panel.locator('.sim-submit-btn').click();
     await expect(drawer.locator('tbody')).toContainText('BTCUSDT');
+    const tp = page.locator('[data-sim-action="pos-tp"]');
+    const cursor = page.locator('.free-replay-cursor');
+    const beforePlacement = await cursor.innerText();
+    await tp.click();
+    await expect(page.locator('.sim-overlay-banner')).toBeVisible();
+    await page.keyboard.press('ArrowRight');
+    await page.keyboard.press('Space');
+    await page.keyboard.press('1');
+    await expect(cursor).toHaveText(beforePlacement);
+    await tp.click();
+    await expect(page.locator('.sim-overlay-banner')).toHaveCount(0);
+    expect(attempts).toBe(0);
     await drawer.getByRole('button', { name: '50%' }).click();
     await expect(drawer.locator('tbody')).toContainText('250.00 U');
+    const progress = () => page.evaluate(() => localStorage.getItem('tiabtc-sim-settled-watermarks-v1'));
+    const lastSettled = await progress();
+    expect(lastSettled).toBeTruthy();
     await page.keyboard.press('ArrowRight');
     await expect(page.locator('.review-banner-error')).toContainText('模拟结算中断');
+    expect(await progress()).toBe(lastSettled);
     const failedAt = await page.locator('.free-replay-cursor').innerText();
     await page.keyboard.press('ArrowRight');
     await expect(page.locator('.free-replay-cursor')).toHaveText(failedAt);
     await page.locator('.review-banner-error button').click();
     await expect(drawer).toContainText('当前无持仓');
     expect(attempts).toBe(2);
+    expect(await progress()).not.toBe(lastSettled);
     await drawer.getByText('本次历史').click();
     await expect(drawer.locator('tbody')).toContainText('止损');
     await page.locator('.app-header-reveal').hover({ force: true });
@@ -261,9 +342,7 @@ finally:
     await expect(drawer.locator('tbody tr')).toHaveCount(2);
     await expect(drawer.locator('tbody')).toContainText('归档平仓');
     await expect(page.locator('.sim-toolbar-equity-badge')).toContainText('10,000 U');
-  } finally {
-    server.stdin.end('\n');
-  }
+  });
 });
 
 test('Exness Bid replay never settles Gate simulated trades', async ({ page }) => {
@@ -383,7 +462,10 @@ test('Exness Bid replay never settles Gate simulated trades', async ({ page }) =
     const requestedAnchor = Number(params.get('replayCursor') || params.get('anchor') || base);
     const anchor = params.has('anchor') ? Math.min(requestedAnchor, Date.now() - 1000 * step) : requestedAnchor;
     const count = Number(params.get('limit') || 1000);
-    const start = Math.floor(anchor / step) * step - 500 * step;
+    // Mirror the CFD API's replay window, including bars after the cursor.
+    const start = params.has('after') ? Number(params.get('after')) + step
+      : params.has('before') ? Number(params.get('before')) - count * step
+      : Math.floor(anchor / step) * step - Math.floor(count * 0.75) * step;
     const ohlc =
       source === 'exness'
         ? { open: 100, high: 101.8, low: 99.2, close: 100.5 }
@@ -471,10 +553,38 @@ test('Exness Bid replay never settles Gate simulated trades', async ({ page }) =
   });
   expect(settledEvents).toEqual([]);
 
+  // Double-click can focus a past bar but must respect the same floor as ArrowLeft.
+  const cursor = page.locator('.free-replay-cursor');
+  const entryTime = await cursor.innerText();
+  const canvas = await page.locator('.review-chart-area canvas').first().boundingBox();
+  if (!canvas) throw new Error('Missing chart');
+  await page.mouse.dblclick(canvas.x + canvas.width * 0.3, canvas.y + canvas.height * 0.4);
+  await expect(page.getByText(/回放不能退到最近的模拟成交/)).toBeVisible();
+  await expect(cursor).toHaveText(entryTime);
+
+  // Keep the price stable while a close-all confirmation is awaiting a decision.
+  await page.keyboard.press('Space');
+  await expect(page.locator('.free-replay-status-pill')).toHaveClass(/is-playing/);
+  await drawer.getByRole('button', { name: '全部平仓' }).click();
+  await expect(page.locator('.confirm-overlay')).toBeVisible();
+  const confirmedAt = await cursor.innerText();
+  await page.waitForTimeout(1200); // More than one tick at 1x.
+  await expect(cursor).toHaveText(confirmedAt);
+  await page.getByRole('button', { name: '取消', exact: true }).click();
+  await expect(cursor).not.toHaveText(confirmedAt);
+  await page.mouse.click(canvas.x + canvas.width * 0.3, canvas.y + canvas.height * 0.4);
+  await page.keyboard.press('Space');
+  await expect(page.locator('.free-replay-status-pill')).not.toHaveClass(/is-playing/);
+
   // Switching to Gate CFD settles ONLY Gate's position & order, never Exness Bid positions.
   await page.getByRole('button', { name: 'Gate CFD', exact: true }).click();
   await expect(panel).toContainText('Gate CFD');
+  // The label switches before the asynchronous Gate candle request completes.
+  await expect(panel.locator('.sim-symbol-strip-mark')).toHaveText(/^100(?:\.0+)?$/);
+  expect(settledEvents).toEqual([]);
+  const gateCursor = await page.locator('.free-replay-cursor').innerText();
   await page.keyboard.press('ArrowRight');
+  await expect(page.locator('.free-replay-cursor')).not.toHaveText(gateCursor);
   await expect.poll(() => settledEvents.length).toBeGreaterThan(0);
   expect(settledEvents.some((ev) => ev.positionId === 'gate-xau')).toBe(true);
   expect(settledEvents.some((ev) => ev.orderId === 'gate-ord')).toBe(true);

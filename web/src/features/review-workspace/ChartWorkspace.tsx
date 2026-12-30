@@ -524,12 +524,19 @@ export function ChartWorkspace({
     return cfdPricePrecision ?? candlePricePrecision(visibleCandles);
   }, [visibleCandles, cfdPricePrecision, effectiveCfdSource]);
 
+  // useCandleWorkspaceData marks a source/context change as loading even
+  // before the request effect runs. Never price or settle during that handoff.
+  const simRevealedCandles = useMemo(
+    () => (loading ? [] : revealedCandles),
+    [loading, revealedCandles]
+  );
+
   const sim = useSimTrading({
     market,
     quoteSource: activeQuoteSource,
     symbol: activeSymbol,
     timeframe: activeTimeframe,
-    visibleCandles: revealedCandles,
+    visibleCandles: simRevealedCandles,
     replayActive: replayState.status !== 'idle',
     replayStartMs: replayState.status === 'idle' ? null : replayState.startTimeMs,
     replayCursorMs: replayState.status === 'idle' ? null : replayState.cursorTimeMs,
@@ -554,7 +561,7 @@ export function ChartWorkspace({
       return { levels: [], markers: [], pricePoints: [] };
     }
     if (sim.inspectedRecord && !overlayInspectedRecord) {
-      const symbolCandles = visibleCandles.filter((bar) => bar.symbol === activeSymbol);
+      const symbolCandles = simRevealedCandles.filter((bar) => bar.symbol === activeSymbol);
       return buildSimChartOverlay({
         market,
         quoteSource: activeQuoteSource,
@@ -579,7 +586,7 @@ export function ChartWorkspace({
     market,
     activeQuoteSource,
     activeSymbol,
-    visibleCandles,
+    simRevealedCandles,
     activeTimeframe,
     replayState,
     displayedPricePrecision,
@@ -958,14 +965,14 @@ export function ChartWorkspace({
             openSignal={cfdPickerOpenSignal}
           />
           {canUseExness ? (
-            <div className="tf-segment" role="group" aria-label="全球市场行情源">
+            <div className="tf-segment review-cfd-source-switch" role="group" aria-label="全球市场行情源">
               <button
                 type="button"
                 className={effectiveCfdSource === 'exness' ? 'active' : ''}
                 onClick={() => selectSource('exness')}
                 title="使用已连接 Exness 账户的原生 Bid K 线（与实盘点差/影线一致）"
               >
-                Exness Bid
+                Exness<span className="review-cfd-source-extra"> Bid</span>
               </button>
               <button
                 type="button"
@@ -973,7 +980,7 @@ export function ChartWorkspace({
                 onClick={() => selectSource('gate')}
                 title="切换到 Gate CFD 公共行情"
               >
-                Gate CFD
+                Gate<span className="review-cfd-source-extra"> CFD</span>
               </button>
             </div>
           ) : (
@@ -1277,9 +1284,9 @@ export function ChartWorkspace({
       <div className="review-workspace-body">
         <div className="review-main-column">
           <div ref={chartAreaRef} className="review-chart-area">
-            {checkingGap && (
+            {(checkingGap || sim.checkingIntrabar) && (
               <div className="review-chart-loading-chip" role="status">
-                正在核验行情缺口…
+                {sim.checkingIntrabar ? '正在用小周期行情核对止盈止损顺序…' : '正在核验行情缺口…'}
               </div>
             )}
             {missingBatchSymbol && <div className="review-chart-loading" role="status">
@@ -1373,6 +1380,7 @@ export function ChartWorkspace({
 
           {simActive && (
             <SimTradingDrawer
+              equityIndex={sim.equityIndex}
               currentMarket={market}
               currentQuoteSource={activeQuoteSource}
               currentSymbol={activeSymbol}

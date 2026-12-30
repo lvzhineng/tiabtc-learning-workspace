@@ -79,7 +79,7 @@ interface OverlayZone {
   key: string;
   priceA: number;
   priceB: number;
-  tone: 'tp' | 'sl' | 'profit-lock' | 'draft-tp' | 'draft-sl';
+  tone: 'tp' | 'tp-loss' | 'sl' | 'profit-lock' | 'draft-tp' | 'draft-sl';
   active: boolean;
   invalid: boolean;
 }
@@ -423,6 +423,14 @@ export const SimPositionOverlay = memo(function SimPositionOverlay({
   const connectorRefs = useRef(new Map<string, SVGPathElement>());
   const hitlineRefs = useRef(new Map<string, HTMLDivElement>());
   const pillRefs = useRef(new Map<string, HTMLDivElement>());
+  const pillWidthsRef = useRef(new Map<string, number>());
+  const pillResizeObserverRef = useRef<ResizeObserver | null>(null);
+  const quickBarRectRef = useRef<{
+    left: number;
+    top: number;
+    right: number;
+    bottom: number;
+  } | null>(null);
 
   useEffect(() => {
     return () => {
@@ -431,6 +439,8 @@ export const SimPositionOverlay = memo(function SimPositionOverlay({
     };
   }, []);
 
+  const canMutate = interaction.quickOrder ? interaction.quickOrder.replayActive : true;
+  const replayLockTitle = '请先进入回放再操作';
   const isGlobalBusy = Boolean(interaction.busy) || localBusyKey !== null;
   const precision = clampPrecision(interaction.pricePrecision);
   const feeMaker =
@@ -637,6 +647,7 @@ export const SimPositionOverlay = memo(function SimPositionOverlay({
   const hasDragSession = dragState !== null;
 
   // Global Escape / right-click / outside-click cancellation while dragging or armed.
+  // Also block replay & timeframe hotkeys while armed so placement cannot drift mid-click.
   useEffect(() => {
     if (!hasDragSession) return;
     const onKeyDown = (event: KeyboardEvent) => {
@@ -644,6 +655,20 @@ export const SimPositionOverlay = memo(function SimPositionOverlay({
         event.preventDefault();
         event.stopPropagation();
         cancelDrag();
+        return;
+      }
+      if (
+        dragRef.current?.armed &&
+        !event.ctrlKey &&
+        !event.metaKey &&
+        !event.altKey &&
+        (event.key === 'ArrowLeft' ||
+          event.key === 'ArrowRight' ||
+          event.key === ' ' ||
+          /^[1-7]$/.test(event.key))
+      ) {
+        event.preventDefault();
+        event.stopPropagation();
       }
     };
     const onContextMenu = (event: MouseEvent) => {
@@ -676,6 +701,13 @@ export const SimPositionOverlay = memo(function SimPositionOverlay({
     };
   }, [hasDragSession, cancelDrag]);
 
+  // Cancel any drag if replay mode is exited (live chart is read-only).
+  useEffect(() => {
+    if (!canMutate && dragRef.current) {
+      cancelDrag();
+    }
+  }, [canMutate, cancelDrag]);
+
   // Cancel any drag if the target entity disappears (e.g., filled/closed/switched symbol).
   useEffect(() => {
     if (!dragState) return;
@@ -698,7 +730,7 @@ export const SimPositionOverlay = memo(function SimPositionOverlay({
       fallbackPrice: number
     ) => {
       event.stopPropagation();
-      if (event.button !== 0 || isGlobalBusy) return;
+      if (event.button !== 0 || isGlobalBusy || !canMutate) return;
       event.preventDefault();
 
       // Clicking the same [TP]/[SL] button again while armed cancels armed mode cleanly.
@@ -826,7 +858,7 @@ export const SimPositionOverlay = memo(function SimPositionOverlay({
       window.addEventListener('pointercancel', onWindowCancel, true);
       window.addEventListener('blur', cancelDrag);
     },
-    [cancelDrag, commitDrag, computeSuggestedArmedPrice, getPriceFromClientY, isGlobalBusy]
+    [cancelDrag, canMutate, commitDrag, computeSuggestedArmedPrice, getPriceFromClientY, isGlobalBusy]
   );
 
   // Build unified declarative scene model (zones + lines + metadata)
@@ -871,11 +903,14 @@ export const SimPositionOverlay = memo(function SimPositionOverlay({
       const slState = resolveEffective('position-sl', pos.id, pos.slPrice);
 
       if (tpState.price != null) {
+        const tpIsProfit = isLong
+          ? tpState.price >= pos.entryPrice
+          : tpState.price <= pos.entryPrice;
         zones.push({
           key: `zone-pos-tp:${pos.id}`,
           priceA: pos.entryPrice,
           priceB: tpState.price,
-          tone: 'tp',
+          tone: tpIsProfit ? 'tp' : 'tp-loss',
           active: tpState.dragging || hoveredKey === `pos-tp:${pos.id}`,
           invalid: tpState.invalid,
         });
@@ -922,7 +957,7 @@ export const SimPositionOverlay = memo(function SimPositionOverlay({
           strokeWidth: active ? 2 : 1.35,
           priority: tpState.dragging ? 100 : 72,
           pillHeight: 24,
-          draggable: true,
+          draggable: canMutate,
           isDragging: tpState.dragging,
           isInvalid: tpState.invalid,
           isSaving: tpState.saving,
@@ -941,7 +976,7 @@ export const SimPositionOverlay = memo(function SimPositionOverlay({
           strokeWidth: active ? 2 : 1.35,
           priority: slState.dragging ? 100 : 70,
           pillHeight: 24,
-          draggable: true,
+          draggable: canMutate,
           isDragging: slState.dragging,
           isInvalid: slState.invalid,
           isSaving: slState.saving,
@@ -1007,7 +1042,7 @@ export const SimPositionOverlay = memo(function SimPositionOverlay({
         strokeWidth: limitActive ? 2 : 1.4,
         priority: limitState.dragging ? 100 : 62,
         pillHeight: 24,
-        draggable: true,
+        draggable: canMutate,
         isDragging: limitState.dragging,
         isInvalid: limitState.invalid,
         isSaving: limitState.saving,
@@ -1028,7 +1063,7 @@ export const SimPositionOverlay = memo(function SimPositionOverlay({
           opacity: 0.92,
           priority: tpState.dragging ? 100 : 52,
           pillHeight: 24,
-          draggable: true,
+          draggable: canMutate,
           isDragging: tpState.dragging,
           isInvalid: tpState.invalid,
           isSaving: tpState.saving,
@@ -1048,7 +1083,7 @@ export const SimPositionOverlay = memo(function SimPositionOverlay({
           opacity: 0.92,
           priority: slState.dragging ? 100 : 50,
           pillHeight: 24,
-          draggable: true,
+          draggable: canMutate,
           isDragging: slState.dragging,
           isInvalid: slState.invalid,
           isSaving: slState.saving,
@@ -1149,6 +1184,7 @@ export const SimPositionOverlay = memo(function SimPositionOverlay({
     orderLineColor,
     stopLineColor,
     liqLineColor,
+    canMutate,
   ]);
 
   const sceneRef = useRef(scene);
@@ -1286,6 +1322,22 @@ export const SimPositionOverlay = memo(function SimPositionOverlay({
       }
     }
 
+    const hasPriceAxisAdd = Boolean(interactionRef.current.quickOrder);
+    const pillRightPad = hasPriceAxisAdd ? 24 : 8;
+    const connRightX = plotWidth - (hasPriceAxisAdd ? 20 : 2);
+    const availStaggerWidth = Math.max(0, plotWidth - pillRightPad - 8);
+
+    // Avoid overlapping TradeCanvas's floating quick-drawing toolbar (cached outside render).
+    const qb = quickBarRectRef.current;
+    const quickBarLocal = qb
+      ? {
+          left: qb.left - plotX,
+          top: qb.top - plotY,
+          right: qb.right - plotX,
+          bottom: qb.bottom - plotY,
+        }
+      : null;
+
     // 3. Anti-collision vertical relaxation for static pills
     staticPills.sort((a, b) => {
       if (Math.abs(a.rawY - b.rawY) > 0.5) return a.rawY - b.rawY;
@@ -1293,9 +1345,37 @@ export const SimPositionOverlay = memo(function SimPositionOverlay({
       return a.key < b.key ? -1 : 1;
     });
 
+    const clearQuickBarY = (pill: PillPlacement): number | null => {
+      if (!quickBarLocal) return null;
+      const w = pillWidthsRef.current.get(pill.key) ?? 180;
+      const pillRight = plotWidth - pillRightPad;
+      const pillLeft = pillRight - w;
+      if (pillRight <= quickBarLocal.left - 6 || pillLeft >= quickBarLocal.right + 6) {
+        return null;
+      }
+      const half = pill.height / 2;
+      const obsTop = quickBarLocal.top - 4;
+      const obsBottom = quickBarLocal.bottom + 4;
+      if (pill.resolvedY + half <= obsTop || pill.resolvedY - half >= obsBottom) {
+        return null;
+      }
+      const belowY = obsBottom + 2 + half;
+      const aboveY = obsTop - 2 - half;
+      const canBelow = belowY + half <= plotHeight - safePadY;
+      const canAbove = aboveY - half >= safePadY;
+      if (quickBarLocal.top < plotHeight * 0.5) {
+        return canBelow ? belowY : canAbove ? aboveY : null;
+      }
+      return canAbove ? aboveY : canBelow ? belowY : null;
+    };
+
     for (const pill of staticPills) {
       const half = pill.height / 2;
       pill.resolvedY = Math.max(safePadY + half, Math.min(plotHeight - safePadY - half, pill.rawY));
+      const shifted = clearQuickBarY(pill);
+      if (shifted !== null) {
+        pill.resolvedY = shifted;
+      }
     }
 
     for (let i = 1; i < staticPills.length; i++) {
@@ -1304,6 +1384,10 @@ export const SimPositionOverlay = memo(function SimPositionOverlay({
       const minSep = (prev.height + cur.height) / 2 + PILL_GAP_PX;
       if (cur.resolvedY < prev.resolvedY + minSep) {
         cur.resolvedY = prev.resolvedY + minSep;
+      }
+      const shifted = clearQuickBarY(cur);
+      if (shifted !== null && shifted > cur.resolvedY) {
+        cur.resolvedY = shifted;
       }
     }
 
@@ -1328,11 +1412,6 @@ export const SimPositionOverlay = memo(function SimPositionOverlay({
         }
       }
     }
-
-    const hasPriceAxisAdd = Boolean(interactionRef.current.quickOrder);
-    const pillRightPad = hasPriceAxisAdd ? 24 : 8;
-    const connRightX = plotWidth - (hasPriceAxisAdd ? 20 : 2);
-    const availStaggerWidth = Math.max(0, plotWidth - pillRightPad - 8);
 
     for (const pill of staticPills) {
       const pillEl = pillRefs.current.get(pill.key);
@@ -1363,8 +1442,7 @@ export const SimPositionOverlay = memo(function SimPositionOverlay({
         let totalSideBySide = 0;
         let maxClusterWidth = 0;
         for (let k = idx; k <= end; k++) {
-          const el = pillRefs.current.get(staticPills[k].key);
-          const w = el ? el.offsetWidth || 160 : 160;
+          const w = pillWidthsRef.current.get(staticPills[k].key) ?? 160;
           widths.push(w);
           totalSideBySide += w;
           if (w > maxClusterWidth) maxClusterWidth = w;
@@ -1468,8 +1546,101 @@ export const SimPositionOverlay = memo(function SimPositionOverlay({
     chart.subscribeVisibleLogicalRangeChange(syncGeometry);
     const resizeObserver = new ResizeObserver(syncGeometry);
     resizeObserver.observe(chart.plot);
+
+    // Cache pill widths outside ChartView.render to eliminate forced layout reflow.
+    const pillObserver = new ResizeObserver((entries) => {
+      let changed = false;
+      for (const entry of entries) {
+        const el = entry.target as HTMLElement;
+        const key = el.dataset.simPill;
+        if (!key) continue;
+        const measured = Math.ceil(
+          entry.borderBoxSize?.[0]?.inlineSize ?? entry.contentRect.width
+        );
+        if (measured > 0 && pillWidthsRef.current.get(key) !== measured) {
+          pillWidthsRef.current.set(key, measured);
+          changed = true;
+        }
+      }
+      if (changed) syncGeometry();
+    });
+    pillResizeObserverRef.current = pillObserver;
+    for (const el of pillRefs.current.values()) {
+      pillObserver.observe(el);
+    }
+
+    // Track floating QuickDrawingBar rect outside render so upper pills avoid it cleanly.
+    let watchedQuickBar: HTMLElement | null = null;
+    let quickBarAttrObserver: MutationObserver | null = null;
+    let quickBarSizeObserver: ResizeObserver | null = null;
+
+    const measureQuickBar = () => {
+      const bar = chart.plot.querySelector<HTMLElement>('.quick-drawing-bar');
+      if (!bar) {
+        if (quickBarRectRef.current !== null) {
+          quickBarRectRef.current = null;
+          syncGeometry();
+        }
+        return;
+      }
+      const plotRect = chart.plot.getBoundingClientRect();
+      const barRect = bar.getBoundingClientRect();
+      if (barRect.width <= 0 || barRect.height <= 0) {
+        if (quickBarRectRef.current !== null) {
+          quickBarRectRef.current = null;
+          syncGeometry();
+        }
+        return;
+      }
+      const next = {
+        left: barRect.left - plotRect.left,
+        top: barRect.top - plotRect.top,
+        right: barRect.right - plotRect.left,
+        bottom: barRect.bottom - plotRect.top,
+      };
+      const prev = quickBarRectRef.current;
+      if (
+        !prev ||
+        Math.abs(prev.left - next.left) > 0.5 ||
+        Math.abs(prev.top - next.top) > 0.5 ||
+        Math.abs(prev.right - next.right) > 0.5 ||
+        Math.abs(prev.bottom - next.bottom) > 0.5
+      ) {
+        quickBarRectRef.current = next;
+        syncGeometry();
+      }
+    };
+
+    const rebindQuickBarWatchers = () => {
+      const bar = chart.plot.querySelector<HTMLElement>('.quick-drawing-bar');
+      if (bar !== watchedQuickBar) {
+        quickBarAttrObserver?.disconnect();
+        quickBarSizeObserver?.disconnect();
+        watchedQuickBar = bar;
+        if (bar) {
+          quickBarAttrObserver = new MutationObserver(measureQuickBar);
+          quickBarAttrObserver.observe(bar, {
+            attributes: true,
+            attributeFilter: ['style', 'class'],
+          });
+          quickBarSizeObserver = new ResizeObserver(measureQuickBar);
+          quickBarSizeObserver.observe(bar);
+        }
+      }
+      measureQuickBar();
+    };
+
+    const plotChildObserver = new MutationObserver(rebindQuickBarWatchers);
+    plotChildObserver.observe(chart.plot, { childList: true });
+    rebindQuickBarWatchers();
+
     syncGeometry();
     return () => {
+      plotChildObserver.disconnect();
+      quickBarAttrObserver?.disconnect();
+      quickBarSizeObserver?.disconnect();
+      pillObserver.disconnect();
+      pillResizeObserverRef.current = null;
       resizeObserver.disconnect();
       chart.unsubscribeVisibleLogicalRangeChange(syncGeometry);
     };
@@ -1497,8 +1668,17 @@ export const SimPositionOverlay = memo(function SimPositionOverlay({
     else hitlineRefs.current.delete(key);
   };
   const bindPillRef = (key: string) => (el: HTMLDivElement | null) => {
-    if (el) pillRefs.current.set(key, el);
-    else pillRefs.current.delete(key);
+    const prev = pillRefs.current.get(key);
+    if (prev && prev !== el) {
+      pillResizeObserverRef.current?.unobserve(prev);
+    }
+    if (el) {
+      pillRefs.current.set(key, el);
+      pillResizeObserverRef.current?.observe(el);
+    } else {
+      pillRefs.current.delete(key);
+      pillWidthsRef.current.delete(key);
+    }
   };
 
   const posById = useMemo(() => {
@@ -1627,10 +1807,15 @@ export const SimPositionOverlay = memo(function SimPositionOverlay({
       );
       const bePrice = beCheck.breakevenPrice;
       const alreadyBe = beCheck.alreadyAtBreakeven;
-      const canBreakeven = !isGlobalBusy && beCheck.canApply;
-      const beTitle =
-        beCheck.disabledReason ??
-        `一键将止损移至保本价 ${formatPrice(bePrice, precision)}`;
+      const canBreakeven = canMutate && !isGlobalBusy && beCheck.canApply;
+      const beTitle = !canMutate
+        ? replayLockTitle
+        : beCheck.disabledReason ??
+          `一键将止损移至保本价 ${formatPrice(bePrice, precision)}`;
+      const isArmedEntrySource =
+        Boolean(dragState?.armed) &&
+        dragState?.entityId === pos.id &&
+        (dragState.kind === 'position-tp' || dragState.kind === 'position-sl');
 
       return (
         <div
@@ -1640,6 +1825,7 @@ export const SimPositionOverlay = memo(function SimPositionOverlay({
             'sim-overlay-pill',
             'sim-overlay-interactive',
             isHovered ? 'is-hovered' : '',
+            isArmedEntrySource ? 'is-armed-source' : '',
             item.isSaving ? 'is-saving' : '',
           ]
             .filter(Boolean)
@@ -1676,13 +1862,17 @@ export const SimPositionOverlay = memo(function SimPositionOverlay({
 
           <button
             type="button"
-            className={`sim-ov-btn sim-ov-btn--tp ${pos.tpPrice != null ? 'is-active' : ''}`}
+            className={`sim-ov-btn sim-ov-btn--tp ${pos.tpPrice != null ? 'is-active' : ''} ${
+              isArmedEntrySource && dragState?.kind === 'position-tp' ? 'is-armed-trigger' : ''
+            }`}
             data-sim-action="pos-tp"
-            disabled={isGlobalBusy}
+            disabled={isGlobalBusy || !canMutate}
             title={
-              pos.tpPrice != null
-                ? '拖动调整止盈（或单击后在图面重新定位）'
-                : '按住上下拖动设定止盈（或单击后在图面定位）'
+              !canMutate
+                ? replayLockTitle
+                : pos.tpPrice != null
+                  ? '拖动调整止盈（或单击后在图面重新定位）'
+                  : '按住上下拖动设定止盈（或单击后在图面定位）'
             }
             onPointerDown={(e) =>
               startPointerDrag(e, 'position-tp', pos.id, 'button', pos.tpPrice, pos.entryPrice)
@@ -1696,13 +1886,17 @@ export const SimPositionOverlay = memo(function SimPositionOverlay({
 
           <button
             type="button"
-            className={`sim-ov-btn sim-ov-btn--sl ${pos.slPrice != null ? 'is-active' : ''}`}
+            className={`sim-ov-btn sim-ov-btn--sl ${pos.slPrice != null ? 'is-active' : ''} ${
+              isArmedEntrySource && dragState?.kind === 'position-sl' ? 'is-armed-trigger' : ''
+            }`}
             data-sim-action="pos-sl"
-            disabled={isGlobalBusy}
+            disabled={isGlobalBusy || !canMutate}
             title={
-              pos.slPrice != null
-                ? '拖动调整止损（或单击后在图面重新定位）'
-                : '按住上下拖动设定止损（或单击后在图面定位）'
+              !canMutate
+                ? replayLockTitle
+                : pos.slPrice != null
+                  ? '拖动调整止损（或单击后在图面重新定位）'
+                  : '按住上下拖动设定止损（或单击后在图面定位）'
             }
             onPointerDown={(e) =>
               startPointerDrag(e, 'position-sl', pos.id, 'button', pos.slPrice, pos.entryPrice)
@@ -1740,15 +1934,21 @@ export const SimPositionOverlay = memo(function SimPositionOverlay({
             type="button"
             className="sim-ov-btn sim-ov-btn--close"
             data-sim-action="pos-close"
-            disabled={isGlobalBusy}
-            title="市价平仓"
+            disabled={isGlobalBusy || !canMutate || !hasMark}
+            title={
+              !canMutate
+                ? replayLockTitle
+                : !hasMark
+                  ? '请先打开该品种回放获取报价'
+                  : '市价平仓'
+            }
             aria-label="市价平仓"
             onPointerDown={stopCanvasPointer}
             onMouseDown={stopCanvasPointer}
             onDoubleClick={stopCanvasDblClick}
             onClick={(e) => {
               e.stopPropagation();
-              if (isGlobalBusy) return;
+              if (isGlobalBusy || !canMutate || !hasMark) return;
               void runMutation(item.key, () => interaction.onClosePosition(pos.id));
             }}
           >
@@ -1797,8 +1997,14 @@ export const SimPositionOverlay = memo(function SimPositionOverlay({
           onDoubleClick={stopCanvasDblClick}
         >
           <div
-            className="sim-ov-drag-handle"
-            title={isTp ? '上下拖动调整止盈价' : '上下拖动调整止损价'}
+            className={`sim-ov-drag-handle${!canMutate ? ' is-readonly' : ''}`}
+            title={
+              !canMutate
+                ? replayLockTitle
+                : isTp
+                  ? '上下拖动调整止盈价'
+                  : '上下拖动调整止损价'
+            }
             onPointerDown={(e) =>
               startPointerDrag(e, dragKind, pos.id, 'line', originalPrice, item.price)
             }
@@ -1846,15 +2052,15 @@ export const SimPositionOverlay = memo(function SimPositionOverlay({
             <button
               type="button"
               className="sim-ov-btn sim-ov-btn--close"
-              disabled={isGlobalBusy}
-              title={isTp ? '清除止盈' : '清除止损'}
+              disabled={isGlobalBusy || !canMutate}
+              title={!canMutate ? replayLockTitle : isTp ? '清除止盈' : '清除止损'}
               aria-label={isTp ? '清除止盈' : '清除止损'}
               onPointerDown={stopCanvasPointer}
               onMouseDown={stopCanvasPointer}
               onDoubleClick={stopCanvasDblClick}
               onClick={(e) => {
                 e.stopPropagation();
-                if (isGlobalBusy) return;
+                if (isGlobalBusy || !canMutate) return;
                 void runMutation(item.key, () =>
                   interaction.onUpdatePositionTpSl(
                     pos.id,
@@ -1893,6 +2099,10 @@ export const SimPositionOverlay = memo(function SimPositionOverlay({
       const isLong = order.side === 'LONG';
       const isStop = order.orderType === 'STOP';
       const orderKindLabel = isStop ? '突破' : '限价';
+      const isArmedOrderSource =
+        Boolean(dragState?.armed) &&
+        dragState?.entityId === order.id &&
+        (dragState.kind === 'order-tp' || dragState.kind === 'order-sl');
 
       return (
         <div
@@ -1903,6 +2113,7 @@ export const SimPositionOverlay = memo(function SimPositionOverlay({
             isStop ? 'sim-overlay-pill--stop' : 'sim-overlay-pill--order',
             'sim-overlay-interactive',
             isHovered ? 'is-hovered' : '',
+            isArmedOrderSource ? 'is-armed-source' : '',
             item.isDragging ? 'is-dragging' : '',
             item.isInvalid ? 'is-invalid' : '',
             item.isSaving ? 'is-saving' : '',
@@ -1920,8 +2131,14 @@ export const SimPositionOverlay = memo(function SimPositionOverlay({
           onDoubleClick={stopCanvasDblClick}
         >
           <div
-            className="sim-ov-drag-handle"
-            title={isStop ? '上下拖动修改突破单触发价' : '上下拖动修改限价挂单价格'}
+            className={`sim-ov-drag-handle${!canMutate ? ' is-readonly' : ''}`}
+            title={
+              !canMutate
+                ? replayLockTitle
+                : isStop
+                  ? '上下拖动修改突破单触发价'
+                  : '上下拖动修改限价挂单价格'
+            }
             onPointerDown={(e) =>
               startPointerDrag(e, 'order-limit', order.id, 'line', order.limitPrice, item.price)
             }
@@ -1965,13 +2182,17 @@ export const SimPositionOverlay = memo(function SimPositionOverlay({
             <>
               <button
                 type="button"
-                className={`sim-ov-btn sim-ov-btn--tp ${order.tpPrice != null ? 'is-active' : ''}`}
+                className={`sim-ov-btn sim-ov-btn--tp ${order.tpPrice != null ? 'is-active' : ''} ${
+                  isArmedOrderSource && dragState?.kind === 'order-tp' ? 'is-armed-trigger' : ''
+                }`}
                 data-sim-action="order-tp"
-                disabled={isGlobalBusy}
+                disabled={isGlobalBusy || !canMutate}
                 title={
-                  order.tpPrice != null
-                    ? '拖动调整挂单止盈（或单击后在图面重新定位）'
-                    : '按住上下拖动设定挂单止盈（或单击后在图面定位）'
+                  !canMutate
+                    ? replayLockTitle
+                    : order.tpPrice != null
+                      ? '拖动调整挂单止盈（或单击后在图面重新定位）'
+                      : '按住上下拖动设定挂单止盈（或单击后在图面定位）'
                 }
                 onPointerDown={(e) =>
                   startPointerDrag(e, 'order-tp', order.id, 'button', order.tpPrice, order.limitPrice)
@@ -1985,13 +2206,17 @@ export const SimPositionOverlay = memo(function SimPositionOverlay({
 
               <button
                 type="button"
-                className={`sim-ov-btn sim-ov-btn--sl ${order.slPrice != null ? 'is-active' : ''}`}
+                className={`sim-ov-btn sim-ov-btn--sl ${order.slPrice != null ? 'is-active' : ''} ${
+                  isArmedOrderSource && dragState?.kind === 'order-sl' ? 'is-armed-trigger' : ''
+                }`}
                 data-sim-action="order-sl"
-                disabled={isGlobalBusy}
+                disabled={isGlobalBusy || !canMutate}
                 title={
-                  order.slPrice != null
-                    ? '拖动调整挂单止损（或单击后在图面重新定位）'
-                    : '按住上下拖动设定挂单止损（或单击后在图面定位）'
+                  !canMutate
+                    ? replayLockTitle
+                    : order.slPrice != null
+                      ? '拖动调整挂单止损（或单击后在图面重新定位）'
+                      : '按住上下拖动设定挂单止损（或单击后在图面定位）'
                 }
                 onPointerDown={(e) =>
                   startPointerDrag(e, 'order-sl', order.id, 'button', order.slPrice, order.limitPrice)
@@ -2006,15 +2231,15 @@ export const SimPositionOverlay = memo(function SimPositionOverlay({
               <button
                 type="button"
                 className="sim-ov-btn sim-ov-btn--close"
-                disabled={isGlobalBusy}
-                title="撤销挂单"
+                disabled={isGlobalBusy || !canMutate}
+                title={!canMutate ? replayLockTitle : '撤销挂单'}
                 aria-label="撤销挂单"
                 onPointerDown={stopCanvasPointer}
                 onMouseDown={stopCanvasPointer}
                 onDoubleClick={stopCanvasDblClick}
                 onClick={(e) => {
                   e.stopPropagation();
-                  if (isGlobalBusy) return;
+                  if (isGlobalBusy || !canMutate) return;
                   void runMutation(item.key, () => interaction.onCancelOrder(order.id));
                 }}
               >
@@ -2099,8 +2324,14 @@ export const SimPositionOverlay = memo(function SimPositionOverlay({
           onDoubleClick={stopCanvasDblClick}
         >
           <div
-            className="sim-ov-drag-handle"
-            title={isTp ? '上下拖动调整挂单止盈价' : '上下拖动调整挂单止损价'}
+            className={`sim-ov-drag-handle${!canMutate ? ' is-readonly' : ''}`}
+            title={
+              !canMutate
+                ? replayLockTitle
+                : isTp
+                  ? '上下拖动调整挂单止盈价'
+                  : '上下拖动调整挂单止损价'
+            }
             onPointerDown={(e) =>
               startPointerDrag(e, dragKind, order.id, 'line', originalPrice, item.price)
             }
@@ -2147,15 +2378,15 @@ export const SimPositionOverlay = memo(function SimPositionOverlay({
             <button
               type="button"
               className="sim-ov-btn sim-ov-btn--close"
-              disabled={isGlobalBusy}
-              title={isTp ? '清除挂单止盈' : '清除挂单止损'}
+              disabled={isGlobalBusy || !canMutate}
+              title={!canMutate ? replayLockTitle : isTp ? '清除挂单止盈' : '清除挂单止损'}
               aria-label={isTp ? '清除挂单止盈' : '清除挂单止损'}
               onPointerDown={stopCanvasPointer}
               onMouseDown={stopCanvasPointer}
               onDoubleClick={stopCanvasDblClick}
               onClick={(e) => {
                 e.stopPropagation();
-                if (isGlobalBusy) return;
+                if (isGlobalBusy || !canMutate) return;
                 void runMutation(item.key, () =>
                   interaction.onUpdateOrder(
                     order.id,

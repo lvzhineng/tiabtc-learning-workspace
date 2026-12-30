@@ -10,6 +10,7 @@ export function clampPrecision(precision: number): number {
 }
 
 export function roundPrice(price: number, precision: number): number {
+  if (!Number.isFinite(price) || price <= 0) return 0;
   const digits = clampPrecision(precision);
   const factor = 10 ** digits;
   const rounded = Math.round(price * factor) / factor;

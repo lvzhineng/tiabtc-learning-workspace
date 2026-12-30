@@ -503,6 +503,19 @@ export function useReplayController({
       // cannot start in the future, so keep that edge on the latest valid
       // instant while preserving the exact clicked period for past data.
       const cutInTimeMs = Math.min(timestampMs + intervalMs, Date.now());
+      if (replayState.status !== 'idle') {
+        const floor = minBackstepTimeMsRef?.current;
+        if (settlementFailedRef.current ||
+            (floor != null && cutInTimeMs < replayState.cursorTimeMs && cutInTimeMs < floor)) {
+          // Still locate the clicked bar, without moving the simulation behind its ledger.
+          setChartFocusTimeMs(timestampMs);
+          setReplayState((prev) => prev.status === 'playing' ? { ...prev, status: 'paused' } : prev);
+          toast.info(settlementFailedRef.current
+            ? '模拟结算未完成，请先重试结算或重置账户'
+            : '已定位到该 K 线，回放不能退到最近的模拟成交或挂单之前');
+          return;
+        }
+      }
       if (daySession) {
         const cursor = Math.max(
           daySession.fromMs,
@@ -568,7 +581,9 @@ export function useReplayController({
       initialSession,
       onBeginArchive,
       daySession,
-      replayState.status,
+      replayState,
+      minBackstepTimeMsRef,
+      settlementFailedRef,
     ]
   );
 
@@ -728,6 +743,8 @@ export function useReplayController({
 
     const intervalMs = Math.max(100, Math.floor(1000 / replaySpeed));
     const timer = setInterval(() => {
+      // A confirmation or chart order edit must keep the price the user saw.
+      if (document.querySelector('.confirm-overlay, [data-sim-overlay].is-dragging, [data-sim-price-axis-menu]')) return;
       handleNextBarRef.current();
     }, intervalMs);
 

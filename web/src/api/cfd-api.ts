@@ -122,6 +122,9 @@ function fetchCandles(
   let request = requests.get(path);
   if (!request) {
     request = requestJson<Response>(path).then((data) => {
+      if (data.source && (data.source === 'exness') !== (source === 'exness')) {
+        throw new Error('返回的 K 线与所选行情源不一致，请重试');
+      }
       // ChartCanvas's shared OHLCV model needs a numeric volume. This adapter
       // placeholder is never displayed: CFD has no volume capability.
       const batch: CandleBatch = {

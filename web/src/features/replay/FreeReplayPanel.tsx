@@ -32,7 +32,7 @@ export const FreeReplayPanel = memo(function FreeReplayPanel({
   useLayoutEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.defaultPrevented || e.ctrlKey || e.altKey || e.metaKey || e.shiftKey ||
-        document.querySelector('[aria-modal="true"]')) {
+        document.querySelector('[aria-modal="true"], [data-sim-overlay].is-armed, [data-sim-price-axis-menu]')) {
         return;
       }
       const target = e.target as HTMLElement | null;

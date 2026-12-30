@@ -94,40 +94,39 @@
   background: color-mix(in srgb, var(--accent-red) 12%, transparent);
 }
 
-/* Floating Re-expand Tab when right order panel is collapsed */
+/* Floating Re-expand Pill when right order panel is collapsed (docked clear of right price axis & '+' button) */
 .sim-panel-float-expand {
   position: absolute;
-  top: 64px;
-  right: 0;
+  bottom: 36px;
+  left: 54px;
   z-index: 12;
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  height: 32px;
+  height: 30px;
   padding: 0 10px 0 9px;
   border: 1px solid var(--border-active);
-  border-right: none;
-  border-radius: 8px 0 0 8px;
-  background: color-mix(in srgb, var(--bg-dark-800) 90%, transparent);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--bg-dark-800) 92%, transparent);
   backdrop-filter: blur(8px);
   -webkit-backdrop-filter: blur(8px);
   color: var(--text-primary);
   font-size: 11.5px;
   font-weight: 600;
   cursor: pointer;
-  box-shadow: -4px 4px 16px rgba(0, 0, 0, 0.28);
-  transition: background 0.16s ease, border-color 0.16s ease, padding-right 0.16s ease, color 0.16s ease;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.28);
+  transition: background 0.16s ease, border-color 0.16s ease, color 0.16s ease, transform 0.14s ease;
 }
 
 .sim-panel-float-expand:hover {
-  padding-right: 13px;
   border-color: var(--accent-blue);
   background: color-mix(in srgb, var(--accent-blue) 14%, var(--bg-dark-800));
   color: var(--accent-text);
+  transform: translateY(-1px);
 }
 
 [data-theme='light'] .sim-panel-float-expand {
-  box-shadow: -4px 4px 14px rgba(19, 23, 34, 0.12);
+  box-shadow: 0 4px 14px rgba(19, 23, 34, 0.12);
 }
 
 /* Numeric & Semantic Helpers */
@@ -2062,10 +2061,38 @@
   font-size: 11.5px;
 }
 
+.review-workspace.is-sim-panel-open .tcw-toolbar .review-source-badge {
+  height: 24px;
+  padding: 0 6px;
+  font-size: 10.5px;
+  flex-shrink: 0;
+}
+
+.review-workspace.is-sim-panel-open .tcw-toolbar .review-cfd-source-switch {
+  padding: 1px;
+  gap: 1px;
+  flex-shrink: 0;
+}
+
+.review-workspace.is-sim-panel-open .tcw-toolbar .review-cfd-source-switch button {
+  height: 22px;
+  padding: 0 6px;
+  font-size: 11px;
+}
+
 @media (max-width: 1460px) {
   .sim-panel {
     width: 292px;
     flex-basis: 292px;
+  }
+
+  .review-workspace.is-sim-panel-open .tcw-toolbar .review-cfd-source-extra {
+    display: none;
+  }
+
+  .review-workspace.is-sim-panel-open .tcw-toolbar .review-cfd-source-switch button {
+    padding: 0 5px;
+    font-size: 10.5px;
   }
 
   .review-workspace.is-sim-panel-open .tcw-toolbar .review-tv-tf button {
@@ -2090,6 +2117,15 @@
     flex-basis: 280px;
   }
 
+  .review-workspace.is-sim-panel-open .tcw-toolbar .review-source-badge {
+    display: none;
+  }
+
+  .review-workspace.is-sim-panel-open .tcw-toolbar .review-cfd-source-switch button {
+    padding: 0 4px;
+    font-size: 10px;
+  }
+
   .review-workspace.is-sim-panel-open .tcw-toolbar .random-replay-control .tv-toolbar-btn {
     width: 26px;
     padding: 0;
@@ -2105,10 +2141,10 @@
   }
 
   .review-workspace.is-sim-panel-open .tcw-toolbar .review-symbol-trigger {
-    padding: 0 6px;
-    gap: 4px;
-    font-size: 12px;
-    max-width: 118px;
+    padding: 0 5px;
+    gap: 3px;
+    font-size: 11.5px;
+    max-width: 102px;
   }
 
   .review-workspace.is-sim-panel-open .tcw-toolbar .review-symbol-trigger > span {
@@ -2118,7 +2154,7 @@
   }
 
   .review-workspace.is-sim-panel-open .tcw-toolbar .review-tv-tf button {
-    padding: 0 4px;
+    padding: 0 3.5px;
     font-size: 11px;
   }
 
@@ -2162,37 +2198,69 @@
   }
 
   .review-workspace.is-sim-panel-open .tcw-toolbar .review-symbol-trigger {
-    max-width: 96px;
+    max-width: 82px;
+    font-size: 11px;
+  }
+
+  .review-workspace.is-sim-panel-open .tcw-toolbar .review-cfd-source-switch button {
+    padding: 0 3.5px;
+    font-size: 9.5px;
   }
 
   .review-workspace.is-sim-panel-open .tcw-toolbar .review-tv-tf button {
-    padding: 0 3.5px;
+    padding: 0 3px;
     font-size: 10.5px;
   }
 }
 
 @media (max-height: 820px) {
+  .sim-panel-header {
+    height: 36px;
+  }
+
   .sim-account-card {
-    padding: 7px 10px;
-    gap: 5px;
+    padding: 6px 10px;
+    gap: 4px;
   }
 
   .sim-panel-scroll {
-    padding: 7px 10px 8px;
-    gap: 6px;
+    padding: 6px 10px 6px;
+    gap: 5px;
+  }
+
+  .sim-symbol-strip {
+    padding: 4px 8px;
+  }
+
+  .sim-field {
+    gap: 3px;
+  }
+
+  .sim-tpsl-box {
+    padding: 6px 7px;
+    gap: 5px;
+  }
+
+  .sim-preview-card {
+    padding: 5px 8px;
+    gap: 2.5px;
+  }
+
+  .sim-note-toggle {
+    height: 23px;
   }
 
   .sim-panel-footer {
-    padding: 6px 10px 8px;
+    padding: 6px 10px 7px;
   }
 
   .sim-chip {
-    height: 20px;
+    height: 19px;
     font-size: 10px;
   }
 
   .sim-submit-btn {
-    height: 32px;
+    height: 31px;
     font-size: 12px;
   }
 }

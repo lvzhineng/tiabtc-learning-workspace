@@ -136,6 +136,14 @@
   fill: var(--sim-ov-long-zone-active);
 }
 
+.sim-overlay-zone--tp-loss {
+  fill: rgba(245, 158, 11, 0.085);
+}
+
+.sim-overlay-zone--tp-loss.is-active {
+  fill: rgba(245, 158, 11, 0.15);
+}
+
 .sim-overlay-zone--sl {
   fill: var(--sim-ov-short-zone);
 }
@@ -287,6 +295,14 @@
   pointer-events: none;
 }
 
+.sim-overlay-root.is-armed .sim-overlay-pill.is-armed-source {
+  z-index: 10;
+}
+
+.sim-overlay-root.is-armed .sim-overlay-pill.is-armed-source .sim-ov-btn.is-armed-trigger {
+  pointer-events: auto;
+}
+
 .sim-overlay-pill.is-saving {
   opacity: 0.84;
 }
@@ -436,6 +452,10 @@
   align-items: stretch;
   cursor: ns-resize;
   touch-action: none;
+}
+
+.sim-ov-drag-handle.is-readonly {
+  cursor: default;
 }
 
 .sim-ov-seg {
