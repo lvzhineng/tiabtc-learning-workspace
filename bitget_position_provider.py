@@ -69,12 +69,12 @@ def parse_uta_fill(row):
     try:
         chart_symbol = (
             raw_symbol
-            if re.fullmatch(r"[A-Z0-9]{3,20}USDT", raw_symbol)
+            if re.fullmatch(r"[A-Z0-9]{1,20}USDT", raw_symbol)
             else chart_symbol_from_unified(raw_symbol)
         )
     except ValueError:
         return None
-    if not re.fullmatch(r"[A-Z0-9]{3,20}USDT", chart_symbol):
+    if not re.fullmatch(r"[A-Z0-9]{1,20}USDT", chart_symbol):
         return None
     exec_id = str(row.get("execId") or row.get("tradeId") or "").strip()
     if not exec_id:
@@ -391,7 +391,7 @@ class BitgetUtaPositionProvider:
             chart_symbol = chart_symbol_from_unified(unified_symbol)
         except ValueError:
             return None
-        if not re.fullmatch(r"[A-Z0-9]{3,20}USDT", chart_symbol):
+        if not re.fullmatch(r"[A-Z0-9]{1,20}USDT", chart_symbol):
             return None
         side = str(row.get("side") or info.get("posSide") or "").strip().lower()
         if side not in {"long", "short"}:

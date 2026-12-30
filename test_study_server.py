@@ -2095,6 +2095,33 @@ class VenueIsolationTests(unittest.TestCase):
             self.assertEqual(cleaned_symbol, symbol)
             self.assertEqual(cleaned_interval, "15")
 
+        from bitget_position_provider import BitgetUtaPositionProvider, parse_uta_fill
+
+        provider = BitgetUtaPositionProvider.__new__(BitgetUtaPositionProvider)
+        for symbol, ccxt_sym in cases:
+            parsed_pos = provider._parse_position(
+                {
+                    "id": f"pos-{symbol}",
+                    "symbol": ccxt_sym,
+                    "side": "long",
+                    "timestamp": 1_700_000_000_000,
+                },
+                "open",
+            )
+            self.assertIsNotNone(parsed_pos, f"Bitget _parse_position dropped {symbol}")
+            self.assertEqual(parsed_pos["chartSymbol"], symbol)
+            parsed_fill = parse_uta_fill(
+                {
+                    "category": "USDT-FUTURES",
+                    "symbol": symbol,
+                    "execId": f"exec-{symbol}",
+                    "createdTime": "1700000000000",
+                    "side": "buy",
+                }
+            )
+            self.assertIsNotNone(parsed_fill, f"Bitget parse_uta_fill dropped {symbol}")
+            self.assertEqual(parsed_fill["chartSymbol"], symbol)
+
 
 if __name__ == "__main__":
     unittest.main()
