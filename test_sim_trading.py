@@ -1142,10 +1142,10 @@ class SimTradingStoreUnitTests(TempDbMixin, unittest.TestCase):
         with self.assertRaises(ValueError):
             self.store.modify_order(order["id"], {"leverage": 20})
 
-        # Raising maker fee so balance cannot cover margin + maker fee blocks modify_order
+        # Raising maker fee does not block modifying existing pending order price/TP/SL
         self.store.update_settings({"feeMaker": 0.02})  # needs 9000 + 1800 = 10800 > 10000
-        with self.assertRaisesRegex(ValueError, "可用保证金不足"):
-            self.store.modify_order(order["id"], {"limitPrice": 97000})
+        mod_after_fee = self.store.modify_order(order["id"], {"limitPrice": 97000})["order"]
+        self.assertAlmostEqual(mod_after_fee["limitPrice"], 97000.0)
         self.store.update_settings({"feeMaker": 0.0002})
 
         # SHORT order validation
@@ -1667,13 +1667,13 @@ class SimTradingStoreUnitTests(TempDbMixin, unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "强平前触发"):
             self.store.modify_order(stop_long["id"], {"triggerPrice": 108500})
 
-        # Funding check for STOP uses feeTaker, not feeMaker
+        # Raising feeMaker or feeTaker does not block modifying existing STOP order trigger/TP/SL
         self.store.update_settings({"feeMaker": 0.02})
         still_ok = self.store.modify_order(stop_long["id"], {"tpPrice": 113000})["order"]
         self.assertAlmostEqual(still_ok["tpPrice"], 113000.0)
-        self.store.update_settings({"feeMaker": 0.0002, "feeTaker": 0.02})  # 9000 + 1800 = 10800 > 10000
-        with self.assertRaisesRegex(ValueError, "可用保证金不足"):
-            self.store.modify_order(stop_long["id"], {"triggerPrice": 103000})
+        self.store.update_settings({"feeMaker": 0.0002, "feeTaker": 0.02})
+        still_ok_taker = self.store.modify_order(stop_long["id"], {"triggerPrice": 103000})["order"]
+        self.assertAlmostEqual(still_ok_taker["limitPrice"], 103000.0)
         self.store.update_settings({"feeTaker": 0.00055})
 
         # SHORT STOP modify + markPrice anti-inversion
@@ -1766,7 +1766,12 @@ class SimTradingStoreUnitTests(TempDbMixin, unittest.TestCase):
         self.assertAlmostEqual(pos_long["liqPrice"], compute_isolated_liq_price("LONG", 102000.0, 10.0))
         self.assertAlmostEqual(pos_long["tpPrice"], 110000.0)
         self.assertAlmostEqual(pos_long["slPrice"], 95000.0)
-        self.assertAlmostEqual(pos_long["riskAmount"], 500.0)
+        gap_qty = 10000.0 / 102000.0
+        expected_gap_risk = (
+            abs(102000.0 - 95000.0) * gap_qty
+            + gap_qty * (102000.0 * 0.00055 + 95000.0 * 0.00055)
+        )
+        self.assertAlmostEqual(pos_long["riskAmount"], expected_gap_risk)
         self.assertEqual(gap_long["state"]["equityCurve"][-1]["eventType"], "STOP_FILL")
         self.assertEqual(gap_long["state"]["equityCurve"][-1]["refId"], pos_long["id"])
 
@@ -1981,6 +1986,69 @@ class SimTradingStoreUnitTests(TempDbMixin, unittest.TestCase):
         self.assertAlmostEqual(pos_long["tpPrice"], 120000.0)
         self.assertIsNone(pos_long["slPrice"])
         self.assertIsNone(pos_long["riskAmount"])
+
+        # 1b. LONG STOP gap-up where SL remains above liq -> recomputes riskAmount; gap past TP without paired close clears inverted TP
+        buy_stop2 = self.store.place_order({
+            "market": "perpetual",
+            "symbol": "ETHUSDT",
+            "side": "LONG",
+            "orderType": "STOP",
+            "leverage": 10,
+            "margin": 1000,
+            "triggerPrice": 3000,
+            "tpPrice": 3200,
+            "slPrice": 2950,
+            "riskAmount": 200,
+            "timeMs": 1_700_000_070_000,
+        })["order"]
+        settled_gap_tp = self.store.settle({
+            "events": [
+                {
+                    "type": "FILL_ORDER",
+                    "orderId": buy_stop2["id"],
+                    "fillPrice": 3250,  # past tp=3200; liq=3250*0.905=2941.25 < sl=2950
+                    "timeMs": 1_700_000_120_000,
+                }
+            ]
+        })
+        self.assertEqual(settled_gap_tp["appliedCount"], 1)
+        pos_gap = next(p for p in settled_gap_tp["state"]["openPositions"] if p["symbol"] == "ETHUSDT")
+        self.assertIsNone(pos_gap["tpPrice"])
+        self.assertAlmostEqual(pos_gap["slPrice"], 2950.0)
+        expected_qty = 10000.0 / 3250.0
+        expected_risk = (
+            abs(3250.0 - 2950.0) * expected_qty
+            + expected_qty * (3250.0 * 0.00055 + 2950.0 * 0.00055)
+        )
+        self.assertAlmostEqual(pos_gap["riskAmount"], expected_risk)
+
+        paired = self.store.place_order({
+            "market": "perpetual", "symbol": "ETHUSDT", "side": "LONG",
+            "orderType": "STOP", "leverage": 10, "margin": 100,
+            "triggerPrice": 3000, "tpPrice": 3200, "timeMs": 1_700_000_130_000,
+        })["order"]
+        result = self.store.settle({"events": [
+            {"type": "FILL_ORDER", "orderId": paired["id"], "fillPrice": 3250,
+             "timeMs": 1_700_000_180_000},
+            {"type": "CLOSE_POSITION", "positionId": f"order:{paired['id']}",
+             "exitPrice": 3250, "closeReason": "TP", "timeMs": 1_700_000_180_000},
+        ]})
+        self.assertEqual(result["appliedCount"], 2)
+        self.assertEqual(result["state"]["closedPositions"][0]["tpPrice"], 3200)
+
+        # 1c. Legacy saved record without quoteSource in trades_json is normalized on read
+        with study_server.database() as conn:
+            conn.execute(
+                """INSERT INTO sim_saved_records VALUES (
+                    'legacy-qs-rec', 'Legacy 385dfc2', '', 'archive_reset', '["cfd","perpetual"]',
+                    '["BTCUSDT","XAUUSD"]', 10000, 10100, 100, 1.0, 5.0, 2, 2, 0, 100.0, NULL, 0.0, NULL,
+                    '[{"id":"t1","market":"cfd","symbol":"XAUUSD"},{"id":"t2","market":"perpetual","symbol":"BTCUSDT"}]',
+                    '[]', '2026-01-01T00:00:00+00:00', '2026-01-01T00:00:00+00:00'
+                )"""
+            )
+        legacy_rec = self.store.get_record("legacy-qs-rec")
+        self.assertEqual(legacy_rec["trades"][0]["quoteSource"], "gate")
+        self.assertEqual(legacy_rec["trades"][1]["quoteSource"], "bybit")
 
         # 2. SHORT STOP gap-down: liq(1000)=1095 > sl(1070), but gap fill @ 950 -> liq=1040.25 <= 1070
         sell_stop = self.store.place_order({

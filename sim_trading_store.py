@@ -290,7 +290,19 @@ def _saved_record_to_dict(row, *, include_details: bool = False) -> dict:
         "updatedAt": row["updated_at"],
     }
     if include_details:
-        item["trades"] = json.loads(row["trades_json"])
+        trades = json.loads(row["trades_json"])
+        if isinstance(trades, list):
+            normalized_trades = []
+            for trade in trades:
+                if isinstance(trade, dict) and "quoteSource" not in trade and "market" in trade:
+                    normalized_trades.append(
+                        {**trade, "quoteSource": _normalize_quote_source(trade["market"], "")}
+                    )
+                else:
+                    normalized_trades.append(trade)
+            item["trades"] = normalized_trades
+        else:
+            item["trades"] = trades
         item["equityCurve"] = json.loads(row["equity_curve_json"])
     return item
 
@@ -749,13 +761,8 @@ class SimTradingStore:
             if new_sl is not None and (new_sl <= liq_price if side == "LONG" else new_sl >= liq_price):
                 raise ValueError("止损价必须在强平前触发，请调整止损或降低杠杆")
 
-            balance = float(account["balance"])
             fee_maker = float(account["fee_maker"])
             fee_taker = float(account["fee_taker"])
-            available = self._available_balance(connection, balance, fee_maker, fee_taker)
-            if available + BALANCE_EPSILON < 0:
-                raise ValueError("可用保证金不足（含开仓手续费）")
-
             open_fee_rate = fee_taker if order_type == "STOP" else fee_maker
             if new_sl is None:
                 new_risk_amount = None
@@ -1031,6 +1038,7 @@ class SimTradingStore:
             applied_count = 0
             order_to_position: dict[str, str] = {}
 
+            inverted_tp_ids = []
             for event in events:
                 if not isinstance(event, dict):
                     raise ValueError("撮合事件必须是对象")
@@ -1085,6 +1093,11 @@ class SimTradingStore:
                     liq_price = _validate_positive_price(
                         compute_isolated_liq_price(order_row["side"], fill_price, leverage), "强平价"
                     )
+                    pos_tp = (
+                        float(order_row["tp_price"])
+                        if order_row["tp_price"] is not None
+                        else None
+                    )
                     pos_sl = (
                         float(order_row["sl_price"])
                         if order_row["sl_price"] is not None
@@ -1102,7 +1115,23 @@ class SimTradingStore:
                     ):
                         pos_sl = None
                         pos_risk = None
+                    elif pos_sl is not None and fill_price != float(order_row["limit_price"]):
+                        open_fee_rate = float(account["fee_taker"] if is_stop else account["fee_maker"])
+                        close_fee_rate = float(account["fee_taker"])
+                        computed_risk = (
+                            abs(fill_price - pos_sl) * quantity
+                            + quantity * (fill_price * open_fee_rate + pos_sl * close_fee_rate)
+                        )
+                        pos_risk = (
+                            computed_risk
+                            if math.isfinite(computed_risk) and computed_risk > 0
+                            else None
+                        )
                     pos_id = str(uuid.uuid4())
+                    if pos_tp is not None and (
+                        pos_tp <= fill_price if order_row["side"] == "LONG" else pos_tp >= fill_price
+                    ):
+                        inverted_tp_ids.append((pos_id,))
 
                     connection.execute(
                         "UPDATE sim_accounts SET balance = ?, updated_at = ? WHERE id = ?",
@@ -1137,7 +1166,7 @@ class SimTradingStore:
                             quantity,
                             quantity,
                             fill_price,
-                            order_row["tp_price"],
+                            pos_tp,
                             pos_sl,
                             liq_price,
                             open_fee,
@@ -1213,6 +1242,13 @@ class SimTradingStore:
                 else:
                     raise ValueError(f"不支持的撮合事件类型：{event_type}")
 
+            # Preserve the original target on actual same-batch exits. An
+            # unrelated or skipped close must not leave an inverted live TP.
+            if inverted_tp_ids:
+                connection.executemany(
+                    "UPDATE sim_positions SET tp_price = NULL WHERE id = ? AND status = 'OPEN'",
+                    inverted_tp_ids,
+                )
             state = self._read_state_from_connection(connection)
         return {"state": state, "appliedCount": applied_count}
 

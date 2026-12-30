@@ -388,6 +388,14 @@ CREATE INDEX IF NOT EXISTS idx_exchange_positions_entry
 WORKSPACE_SCHEMA_VERSION = 3
 
 
+def _table_exists(connection, table):
+    row = connection.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ? LIMIT 1",
+        (table,),
+    ).fetchone()
+    return row is not None
+
+
 def _column_names(connection, table):
     return {row[1] for row in connection.execute(f"PRAGMA table_info({table})").fetchall()}
 
@@ -420,8 +428,10 @@ def migrate_workspace_schema(connection, global_drawing_scope):
     _ensure_column(connection, "cfd_cache_ranges", "cache_version", "INTEGER NOT NULL DEFAULT 0")
     _ensure_column(connection, "position_fills", "order_id", "TEXT")
     _ensure_column(connection, "exchange_positions", "contract_size", "REAL")
-    _ensure_column(connection, "sim_positions", "quote_source", "TEXT NOT NULL DEFAULT ''")
-    _ensure_column(connection, "sim_orders", "quote_source", "TEXT NOT NULL DEFAULT ''")
+    if _table_exists(connection, "sim_positions"):
+        _ensure_column(connection, "sim_positions", "quote_source", "TEXT NOT NULL DEFAULT ''")
+    if _table_exists(connection, "sim_orders"):
+        _ensure_column(connection, "sim_orders", "quote_source", "TEXT NOT NULL DEFAULT ''")
 
     drawing_columns = _column_names(connection, "chart_drawings")
     expected_columns = {
