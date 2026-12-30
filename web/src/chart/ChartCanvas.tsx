@@ -25,6 +25,7 @@ import type { IndicatorScope } from './ema-preferences';
 import { previousDayLevels } from './PreviousDayRangePrimitive';
 import { QuickDrawingBar } from './QuickDrawingBar';
 import { readLocalUiState, storedBoolean, writeLocalUiState } from '@/ui/persistence/local-ui-state';
+import '@/styles/chart-canvas.css';
 
 interface ChartCanvasProps {
   toolbarStart?: React.ReactNode;

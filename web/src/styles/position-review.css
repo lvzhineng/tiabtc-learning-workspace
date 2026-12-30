@@ -881,10 +881,57 @@
   font-size: 11px;
 }
 
-.posrev-tags > span {
+.posrev-tags > span,
+.posrev-tags-head > span {
   display: inline-flex;
   align-items: center;
   gap: 4px;
+}
+
+.posrev-tags-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.posrev-tags-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.posrev-tag-action-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 22px;
+  padding: 0 8px;
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  background: var(--bg-dark-700);
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease, color 0.15s ease;
+}
+
+.posrev-tag-action-btn:hover:not(:disabled) {
+  border-color: var(--border-active);
+  background: var(--bg-dark-600);
+  color: var(--text-primary);
+}
+
+.posrev-tag-action-btn.active {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+.posrev-tag-action-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 .posrev-tag-list {

@@ -1,0 +1,94 @@
+/* TradingView unified chart chrome shared across all ChartCanvas workspaces */
+.chart-canvas-stack .tcw-root {
+  --tcw-bg: #131722;
+  --tcw-bg-surface: #131722;
+  --tcw-bg-elevated: #1e222d;
+  --tcw-bg-overlay: rgba(19, 23, 34, 0.72);
+  --tcw-border: #2a2e39;
+  --tcw-border-strong: #363a45;
+  --tcw-divider: #2a2e39;
+  --tcw-text: #d1d4dc;
+  --tcw-text-dim: #9598a1;
+  --tcw-text-muted: #787b86;
+  --tcw-accent: #2962ff;
+  --tcw-accent-fill: #2962ff;
+  --tcw-accent-hover: #3b71ff;
+  --tcw-accent-soft: rgba(41, 98, 255, 0.16);
+  --tcw-accent-glow: rgba(41, 98, 255, 0.24);
+  --tcw-accent-line: rgba(41, 98, 255, 0.6);
+  --tcw-hover-bg: #2a2e39;
+  --tcw-active-bg: rgba(41, 98, 255, 0.18);
+  --tcw-green: #089981;
+  --tcw-green-soft: rgba(8, 153, 129, 0.14);
+  --tcw-red: #f23645;
+  --tcw-red-soft: rgba(242, 54, 69, 0.14);
+  --tcw-toolbar-h: 40px;
+  --tcw-control-h: 28px;
+  --tcw-sidebar-w: 44px;
+  --tcw-control-radius: 4px;
+  --tcw-radius-sm: 4px;
+  --tcw-radius: 6px;
+  background: #131722;
+  color: #d1d4dc;
+}
+
+[data-theme='light'] .chart-canvas-stack .tcw-root {
+  --tcw-bg: #ffffff;
+  --tcw-bg-surface: #ffffff;
+  --tcw-bg-elevated: #ffffff;
+  --tcw-bg-overlay: rgba(255, 255, 255, 0.78);
+  --tcw-border: #e0e3eb;
+  --tcw-border-strong: #d1d4dc;
+  --tcw-divider: #e0e3eb;
+  --tcw-text: #131722;
+  --tcw-text-dim: #5d606b;
+  --tcw-text-muted: #787b86;
+  --tcw-accent: #2962ff;
+  --tcw-accent-fill: #2962ff;
+  --tcw-accent-hover: #1e53e5;
+  --tcw-accent-soft: rgba(41, 98, 255, 0.1);
+  --tcw-accent-glow: rgba(41, 98, 255, 0.18);
+  --tcw-accent-line: rgba(41, 98, 255, 0.5);
+  --tcw-hover-bg: #f0f3fa;
+  --tcw-active-bg: rgba(41, 98, 255, 0.12);
+  --tcw-green: #089981;
+  --tcw-red: #f23645;
+  background: #ffffff;
+  color: #131722;
+}
+
+.chart-canvas-stack .tcw-toolbar {
+  padding: 0 8px;
+  gap: 2px;
+  border-bottom: 1px solid var(--tcw-border);
+  background: var(--tcw-bg-surface);
+}
+
+.chart-canvas-stack .tcw-toolbar-start:empty + .tcw-toolbar-start-sep {
+  display: none;
+}
+
+.chart-canvas-stack .tcw-toolbar-host {
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.chart-canvas-stack .tcw-toolbar .tcw-toolbar-sep {
+  margin: 0 5px;
+  height: 18px;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .chart-canvas-stack .tcw-ind-legend-row:not(.tcw-ind-legend-row--pane) {
+    min-height: 20px;
+    padding: 0 6px;
+    font-size: 11.5px;
+    line-height: 20px;
+  }
+
+  .chart-canvas-stack .tcw-ind-legend-act,
+  .chart-canvas-stack .tcw-ind-legend-toggle {
+    min-width: 20px;
+    min-height: 20px;
+  }
+}

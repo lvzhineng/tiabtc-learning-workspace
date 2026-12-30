@@ -53,7 +53,7 @@ function loadRecentSymbols(): string[] {
     if (!Array.isArray(saved)) return [];
     return saved
       .map((value) => String(value).trim().toUpperCase())
-      .filter((value) => /^[A-Z0-9]{3,15}USDT$/.test(value))
+      .filter((value) => /^[A-Z0-9]{1,20}USDT$/.test(value))
       .slice(0, MAX_RECENT_SYMBOLS);
   } catch {
     return [];

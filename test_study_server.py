@@ -2069,6 +2069,32 @@ class VenueIsolationTests(unittest.TestCase):
         mode = parse_gate_margin_mode({"leverage": 0}, {})
         self.assertEqual(mode, "cross")
 
+    def test_short_and_multiplier_usdt_perpetual_symbols_are_accepted(self):
+        from market_data_provider import CcxtBybitMarketDataProvider
+        import drawing_store
+
+        cases = [
+            ("OPUSDT", "OP/USDT:USDT"),
+            ("WUSDT", "W/USDT:USDT"),
+            ("IDUSDT", "ID/USDT:USDT"),
+            ("ARUSDT", "AR/USDT:USDT"),
+            ("1000PEPEUSDT", "1000PEPE/USDT:USDT"),
+            ("10000SATSUSDT", "10000SATS/USDT:USDT"),
+            ("SHIB1000USDT", "SHIB1000/USDT:USDT"),
+        ]
+        trade_id = "a" * 64
+        for symbol, expected_ccxt in cases:
+            self.assertEqual(
+                CcxtBybitMarketDataProvider.to_ccxt_symbol(symbol),
+                expected_ccxt,
+            )
+            cleaned_id, cleaned_symbol, cleaned_interval = drawing_store.validate_bitlang_drawing_scope(
+                trade_id, symbol, "15"
+            )
+            self.assertEqual(cleaned_id, trade_id)
+            self.assertEqual(cleaned_symbol, symbol)
+            self.assertEqual(cleaned_interval, "15")
+
 
 if __name__ == "__main__":
     unittest.main()

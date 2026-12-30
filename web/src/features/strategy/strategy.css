@@ -43,7 +43,7 @@
 }
 .vwap-page button:hover, .vwap-page select:hover { color: var(--text-primary); background: var(--bg-dark-600); }
 .vwap-page select:first-child { flex: 1; }
-.vwap-page button:disabled { opacity: .55; cursor: wait; }
+.vwap-page button:disabled { opacity: .55; cursor: not-allowed; }
 .vwap-page button[aria-pressed=true] { background: var(--accent-soft); color: var(--accent-blue-hover); border-color: var(--accent-line); }
 .vwap-stats b, .vwap-prices b {
   font: 500 14px var(--font-mono);

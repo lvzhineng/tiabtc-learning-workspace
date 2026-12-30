@@ -5,7 +5,7 @@ import { toast } from '@/ui/feedback/toast';
 type RecordTarget = { venue: string; positionId: string } | { tradeId: string };
 
 export function CopyRecordLink({ target }: { target: RecordTarget }) {
-  return <button type="button" aria-label="复制交易链接" title="复制本机交易链接" onClick={async () => {
+  return <button type="button" className="posrev-detail-toggle" aria-label="复制交易链接" title="复制本机交易链接" onClick={async () => {
     const url = new URL('/', window.location.href);
     url.searchParams.set('tab', 'venue' in target ? 'positions' : 'bitlang');
     url.hash = new URLSearchParams(target).toString();
@@ -15,7 +15,7 @@ export function CopyRecordLink({ target }: { target: RecordTarget }) {
     } catch {
       toast.warning('无法写入剪贴板，请检查浏览器权限');
     }
-  }}><Link2 size={14} /> 复制链接</button>;
+  }}><Link2 size={13} /> 复制链接</button>;
 }
 
 // Resolve only against the complete, loaded list. A missing ID must never

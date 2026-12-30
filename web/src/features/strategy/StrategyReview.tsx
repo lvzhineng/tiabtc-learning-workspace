@@ -68,7 +68,7 @@ export default function StrategyReview({ themeMode }: { themeMode: 'dark' | 'lig
   const overlay = useMemo(() => data && layers(data, mapped, weekly, trend, plan), [data, mapped, weekly, trend, plan]);
   const annotations = useMemo(() => {
     const trade = mapped;
-    if (!trade || !plan) return {};
+    if (!trade || !plan || candles.length === 0) return {};
     const point = (time: number, price: number, color: string) => ({ time, price, color, selected: true });
     return {
       systemMarkers: markers(trade),
@@ -81,7 +81,7 @@ export default function StrategyReview({ themeMode }: { themeMode: 'dark' | 'lig
       fixedPriceRange: { minValue: Math.min(trade.stop0, trade.t2), maxValue: Math.max(trade.stop0, trade.t2) },
     };
   }, [mapped, plan, candles]);
-  const range = useMemo(() => mapped ? {
+  const range = useMemo(() => mapped && candles.length > 0 ? {
     from: Math.max(mapped.entry_ts, candles[0].timestampMs),
     to: Math.min(mapped.exit_ts, candles[candles.length - 1].timestampMs),
   } : null, [mapped, candles]);
@@ -102,7 +102,7 @@ export default function StrategyReview({ themeMode }: { themeMode: 'dark' | 'lig
           <select aria-label="回测年份 UTC" value={year} onChange={e => setQuery({ ...query, year: Number(e.target.value), entry: 0, page: 0, refresh: false })}>
             {Array.from({ length: current - 2020 }, (_, i) => <option key={i} value={current-i}>{current-i} 年</option>)}
           </select>
-          <button title="更新 Binance 行情并重新计算" disabled={loading} onClick={() => load(trade?.entry_ts, true)}>
+          <button type="button" title="更新 Binance 行情并重新计算" disabled={loading} onClick={() => load(trade?.entry_ts, true)}>
             <RefreshCw size={13}/> 更新
           </button>
         </div>
@@ -117,7 +117,7 @@ export default function StrategyReview({ themeMode }: { themeMode: 'dark' | 'lig
       </div>
       <div className="vwap-row vwap-caption"><span>已平仓 · {data?.trades.length ?? 0} 笔</span><span>开仓时间 ↓</span></div>
       <div className="vwap-list">
-        {data?.trades.map(t => <button key={t.entry_ts} aria-pressed={t.entry_ts === trade?.entry_ts}
+        {data?.trades.map(t => <button type="button" key={t.entry_ts} aria-pressed={t.entry_ts === trade?.entry_ts}
           ref={t.entry_ts === trade?.entry_ts ? selectedRow : undefined}
           onClick={() => load(t.entry_ts)}>
           <span className="vwap-tag">{t.strategy}</span>
@@ -132,21 +132,21 @@ export default function StrategyReview({ themeMode }: { themeMode: 'dark' | 'lig
       <div className="vwap-controls">
         <strong>{symbol}</strong><span>Binance 现货</span>
         <div className="vwap-periods" role="group" aria-label="图表周期">
-          {REVIEW_TIMEFRAMES.map(tf => <button key={tf} aria-pressed={interval === tf}
+          {REVIEW_TIMEFRAMES.map(tf => <button type="button" key={tf} aria-pressed={interval === tf}
             onClick={() => load(trade?.entry_ts ?? query.entry, false, tf)}>{TIMEFRAME_DISPLAY_MAP[tf]}</button>)}
         </div>
         {data && data.pages > 1 && <div className="vwap-periods">
-          <button disabled={data.page === 0} onClick={() => load(trade?.entry_ts, false, interval, data.page - 1)}>上一段</button>
+          <button type="button" disabled={data.page === 0} onClick={() => load(trade?.entry_ts, false, interval, data.page - 1)}>上一段</button>
           <span>{data.page + 1} / {data.pages}</span>
-          <button disabled={data.page + 1 === data.pages} onClick={() => load(trade?.entry_ts, false, interval, data.page + 1)}>下一段</button>
+          <button type="button" disabled={data.page + 1 === data.pages} onClick={() => load(trade?.entry_ts, false, interval, data.page + 1)}>下一段</button>
         </div>}
         <div className="vwap-row">
-          <button aria-pressed={weekly} onClick={() => setWeekly(v => !v)}>上周价值区</button>
-          <button aria-pressed={trend} onClick={() => setTrend(v => !v)}>年 / 季 VWAP</button>
-          <button aria-pressed={plan} onClick={() => setPlan(v => !v)}>交易标记</button>
+          <button type="button" aria-pressed={weekly} onClick={() => setWeekly(v => !v)}>上周价值区</button>
+          <button type="button" aria-pressed={trend} onClick={() => setTrend(v => !v)}>年 / 季 VWAP</button>
+          <button type="button" aria-pressed={plan} onClick={() => setPlan(v => !v)}>交易标记</button>
         </div>
       </div>
-      {error && <div className="vwap-error" role="alert">{TIMEFRAME_DISPLAY_MAP[query.interval]} · {error} <button onClick={() => setQuery({ ...query, refresh: true })}>重试</button></div>}
+      {error && <div className="vwap-error" role="alert">{TIMEFRAME_DISPLAY_MAP[query.interval]} · {error} <button type="button" onClick={() => setQuery({ ...query, refresh: true })}>重试</button></div>}
       <div className="vwap-chart">
         {candles.length > 0 && <ChartCanvas candles={candles} symbol={symbol} interval={interval}
           pricePrecision={candlePricePrecision(candles)} viewportContextKey={'strategy-' + symbol + '-' + year + '-' + trade?.entry_ts}

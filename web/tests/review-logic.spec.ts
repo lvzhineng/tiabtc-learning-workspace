@@ -10,6 +10,9 @@ import type { Candlestick } from '../src/domain/candle';
 import type { ReviewPosition } from '../src/features/position-review/position-review-types';
 import { tradeSetupDrawings, parseTradeSetupLink, readTradeSetupSearch, updateTradeLink } from '../src/features/review-workspace/trade-setup-link';
 import { serializeDrawing } from '../src/features/drawings/drawing-engine';
+import { bybitChartMarket, scaleCandlesForDisplay } from '../src/features/bitlang/bitlang-format';
+import { formatPrice, pricePrecision } from '../src/chart/chart-price';
+import { estimateReferenceOffset } from '../src/chart/useReferencePriceOffset';
 
 const base = Date.UTC(2024, 0, 1);
 
@@ -238,4 +241,42 @@ test('performance ring bounds samples and callers cannot mutate the retained rec
   expect(snapshot.length).toBe(200);
   snapshot[0].durationMs = -1;
   expect(performanceSamples()[0].durationMs).toBe(100);
+});
+
+test('bitlang chart market aliases map multiplier and renamed Bybit perpetuals accurately', () => {
+  expect(bybitChartMarket('PEPE-USDT-SWAP')).toEqual({ symbol: '1000PEPEUSDT', priceDivisor: 1000, aliased: true });
+  expect(bybitChartMarket('FLOKI-USDT-SWAP')).toEqual({ symbol: '1000FLOKIUSDT', priceDivisor: 1000, aliased: true });
+  expect(bybitChartMarket('LUNC-USDT-SWAP')).toEqual({ symbol: '1000LUNCUSDT', priceDivisor: 1000, aliased: true });
+  expect(bybitChartMarket('SHIB-USDT-SWAP')).toEqual({ symbol: 'SHIB1000USDT', priceDivisor: 1000, aliased: true });
+  expect(bybitChartMarket('TURBO-USDT-SWAP')).toEqual({ symbol: '1000TURBOUSDT', priceDivisor: 1000, aliased: true });
+  expect(bybitChartMarket('SATS-USDT-SWAP')).toEqual({ symbol: '10000SATSUSDT', priceDivisor: 10000, aliased: true });
+  expect(bybitChartMarket('LUNA-USDT-SWAP')).toEqual({ symbol: 'LUNA2USDT', priceDivisor: 1, aliased: true });
+  expect(bybitChartMarket('OP-USDT-SWAP')).toEqual({ symbol: 'OPUSDT', priceDivisor: 1, aliased: false });
+  expect(bybitChartMarket('BTC-USDT-SWAP')).toEqual({ symbol: 'BTCUSDT', priceDivisor: 1, aliased: false });
+
+  const raw: Candlestick[] = [{
+    symbol: '10000SATSUSDT', interval: '1', timestampMs: base,
+    open: 0.0083, high: 0.0085, low: 0.0081, close: 0.0083, volume: 100,
+  }];
+  const unchanged = scaleCandlesForDisplay(raw, 1);
+  expect(unchanged).toBe(raw);
+  const scaled = scaleCandlesForDisplay(raw, 10000);
+  expect(scaled[0].open).toBeCloseTo(0.00000083, 12);
+  expect(scaled[0].volume).toBe(1_000_000);
+  const est = estimateReferenceOffset([{ timeMs: base, price: 0.00000082 }], scaled);
+  expect(est.minutes).toBe(1);
+  expect(est.offset).toBeCloseTo(-0.00000001, 12);
+  expect(est.precision).toBe(10);
+});
+
+test('ultra-low price precision and short Bybit perpetual codes are supported', () => {
+  expect(pricePrecision([0.0000008328, 0.0000009282])).toBe(10);
+  expect(formatPrice(0.0000008328, 10)).toBe('0.0000008328');
+  expect(formatPrice(0.0000009282, 10)).toBe('0.0000009282');
+  expect(pricePrecision([0.01421, 0.01436])).toBeLessThanOrEqual(6);
+
+  for (const symbol of ['OPUSDT', 'WUSDT', 'IDUSDT', 'ARUSDT']) {
+    const params = new URLSearchParams({ tab: 'review', symbol, t: String(base), entry: '1.5' });
+    expect(parseTradeSetupLink(params).setup?.symbol).toBe(symbol);
+  }
 });

@@ -91,7 +91,7 @@ class CcxtBybitMarketDataProvider:
 
             symbol = str(market.get("id") or "").strip().upper()
             base = str(market.get("base") or "").strip().upper()
-            if not re.fullmatch(r"[A-Z0-9]{3,15}USDT", symbol):
+            if not re.fullmatch(r"[A-Z0-9]{1,20}USDT", symbol):
                 continue
             if not base or symbol != f"{base}USDT":
                 continue
@@ -198,7 +198,7 @@ class CcxtBybitMarketDataProvider:
     def usdt_perpetual_presence(self, symbol):
         """Return 'present', 'absent', or 'unknown' for a compact USDT perpetual."""
         normalized = str(symbol or "").strip().upper()
-        if not re.fullmatch(r"[A-Z0-9]{3,15}USDT", normalized):
+        if not re.fullmatch(r"[A-Z0-9]{1,20}USDT", normalized):
             return "absent"
         with self._catalog_state_lock:
             catalog = list(self._perpetual_catalog)
@@ -226,7 +226,7 @@ class CcxtBybitMarketDataProvider:
     @staticmethod
     def to_ccxt_symbol(symbol):
         normalized = str(symbol or "").strip().upper()
-        if not re.match(r"^[A-Z0-9]{3,15}USDT$", normalized):
+        if not re.match(r"^[A-Z0-9]{1,20}USDT$", normalized):
             raise ValueError("交割单交易对无法映射为 Bybit USDT 永续合约")
         return f"{normalized[:-4]}/USDT:USDT"
 
@@ -307,17 +307,17 @@ class CcxtBybitMarketDataProvider:
     def _compact_usdt_symbol_from_ticker(ticker, markets):
         info = ticker.get("info") if isinstance(ticker.get("info"), dict) else {}
         raw_id = str(info.get("symbol") or "").strip().upper()
-        if re.fullmatch(r"[A-Z0-9]{3,15}USDT", raw_id):
+        if re.fullmatch(r"[A-Z0-9]{1,20}USDT", raw_id):
             return raw_id
         ccxt_sym = str(ticker.get("symbol") or "").strip()
         market = (markets or {}).get(ccxt_sym)
         if isinstance(market, dict):
             market_id = str(market.get("id") or "").strip().upper()
-            if re.fullmatch(r"[A-Z0-9]{3,15}USDT", market_id):
+            if re.fullmatch(r"[A-Z0-9]{1,20}USDT", market_id):
                 return market_id
         if ccxt_sym.endswith("/USDT:USDT"):
             candidate = ccxt_sym[:-10].upper() + "USDT"
-            if re.fullmatch(r"[A-Z0-9]{3,15}USDT", candidate):
+            if re.fullmatch(r"[A-Z0-9]{1,20}USDT", candidate):
                 return candidate
         return ""
 

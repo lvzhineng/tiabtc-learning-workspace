@@ -495,6 +495,64 @@ textarea::placeholder {
 }
 
 /* Shared controls */
+.bitlang-sidebar-toggle-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-sm);
+  background: var(--bg-dark-700);
+  color: var(--text-muted);
+  cursor: pointer;
+  transition: color 0.15s ease, background 0.15s ease, border-color 0.15s ease;
+}
+
+.bitlang-sidebar-toggle-btn:hover {
+  color: var(--text-primary);
+  background: var(--bg-dark-600);
+  border-color: var(--border-active);
+}
+
+.bitlang-sidebar-expand-float {
+  position: absolute;
+  top: 5px;
+  left: 10px;
+  z-index: 20;
+  background: var(--surface-elevated);
+  box-shadow: var(--shadow-main);
+}
+
+.bitlang-chart-status {
+  position: absolute;
+  top: 48px;
+  left: 50%;
+  z-index: 8;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 14px;
+  transform: translateX(-50%);
+  border: 1px solid var(--border-color);
+  border-radius: 999px;
+  background: var(--surface-elevated);
+  box-shadow: var(--shadow-main);
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.bitlang-chart-status.error {
+  border-color: color-mix(in srgb, var(--accent-red) 50%, var(--border-color));
+  color: var(--accent-red);
+}
+
+.bitlang-chart-status.warning {
+  border-color: color-mix(in srgb, var(--accent-orange) 50%, var(--border-color));
+  color: var(--accent-orange);
+}
+
 .review-retry-btn,
 .bitlang-chart-status button {
   margin-left: 4px;

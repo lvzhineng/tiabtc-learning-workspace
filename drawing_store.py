@@ -133,7 +133,7 @@ def validate_position_drawing_scope(venue, position_id, symbol, interval, defaul
         raise ValueError("仓位 ID 无效")
     if cleaned_venue in {"gate-cfd", "exness"}:
         validate_cfd_position_scope(cleaned_symbol, cleaned_interval)
-    elif not re.match(r"^[A-Z0-9]{3,20}USDT$", cleaned_symbol):
+    elif not re.match(r"^[A-Z0-9]{1,20}USDT$", cleaned_symbol):
         raise ValueError("仓位合约格式无效")
     if cleaned_interval not in VALID_INTERVALS:
         raise ValueError("不支持该 K 线周期")
@@ -156,7 +156,7 @@ def validate_bitlang_drawing_scope(trade_id, symbol, interval):
     cleaned_trade_id = clean_bitlang_trade_id(trade_id)
     cleaned_symbol = str(symbol or "").strip().upper()
     cleaned_interval = str(interval or "").strip()
-    if not re.match(r"^[A-Z0-9]{3,20}USDT$", cleaned_symbol):
+    if not re.match(r"^[A-Z0-9]{1,20}USDT$", cleaned_symbol):
         raise ValueError("交易合约格式无效")
     if cleaned_interval not in VALID_INTERVALS:
         raise ValueError("不支持该 K 线周期")

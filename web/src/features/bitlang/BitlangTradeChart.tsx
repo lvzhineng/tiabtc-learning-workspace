@@ -23,8 +23,10 @@ import type { Candlestick } from '@/domain/candle';
 import { TIMEFRAME_DISPLAY_MAP, type ReviewTimeframe } from '@/domain/timeframe';
 import { useDrawingWorkspace } from '@/features/review-workspace/useDrawingWorkspace';
 import {
+  bybitChartMarket,
   bybitSymbol,
   formatNumber,
+  scaleCandlesForDisplay,
   tradeEntryMs,
   tradeExitMs,
 } from './bitlang-format';
@@ -59,8 +61,15 @@ export const BitlangTradeChart = memo(function BitlangTradeChart({
   const chartRootRef = useRef<HTMLDivElement | null>(null);
   const entryTimeMs = tradeEntryMs(trade);
   const exitTimeMs = tradeExitMs(trade);
-  const symbol = bybitSymbol(trade.instrument);
-  const chartContextKey = `${symbol}:${timeframe}:${entryTimeMs}:${exitTimeMs}:${trade.id}`;
+  const displaySymbol = bybitSymbol(trade.instrument);
+  const chartMarket = bybitChartMarket(trade.instrument);
+  const { symbol: marketSymbol, priceDivisor } = chartMarket;
+  const chartContextKey = `${marketSymbol}:${timeframe}:${entryTimeMs}:${exitTimeMs}:${trade.id}`;
+  const aliasLabel = chartMarket.aliased
+    ? priceDivisor > 1
+      ? `（${marketSymbol} ÷ ${priceDivisor}）`
+      : `（${marketSymbol}）`
+    : '';
 
   const handleContextReset = useCallback(() => {
     setHoveredCandle(null);
@@ -86,7 +95,7 @@ export const BitlangTradeChart = memo(function BitlangTradeChart({
       const window = boundedTradeWindowMs(entryTimeMs, exitTimeMs, timeframe);
       const cached = sliceCachedCandleWindow(
         'bitlang',
-        symbol,
+        marketSymbol,
         timeframe,
         window.fromMs,
         window.toMs
@@ -100,33 +109,40 @@ export const BitlangTradeChart = memo(function BitlangTradeChart({
         : null;
     },
     fetchMain: (signal) =>
-      fetchBitlangTradeCandles(symbol, timeframe, entryTimeMs, exitTimeMs, signal),
+      fetchBitlangTradeCandles(marketSymbol, timeframe, entryTimeMs, exitTimeMs, signal),
     fetchEarlier: (beforeMs, signal) =>
-      fetchBitlangEarlierCandles(symbol, timeframe, beforeMs, 500, signal),
+      fetchBitlangEarlierCandles(marketSymbol, timeframe, beforeMs, 500, signal),
     fetchLater: (afterMs, signal) =>
-      fetchBitlangLaterCandles(symbol, timeframe, afterMs, 500, signal),
+      fetchBitlangLaterCandles(marketSymbol, timeframe, afterMs, 500, signal),
     emptyErrorMessage: 'Bybit 未返回该时间范围的 K 线',
     mainErrorMessage: 'K 线加载失败',
     onContextReset: handleContextReset,
   });
 
-  const drawingWorkspace = useDrawingWorkspace(symbol, timeframe, 'bitlang', {
+  const drawingWorkspace = useDrawingWorkspace(displaySymbol, timeframe, 'bitlang', {
     tradeId: trade.id,
   });
+  const scaledCandles = useMemo(
+    () => scaleCandlesForDisplay(candles, priceDivisor),
+    [candles, priceDivisor]
+  );
   const calibrationSamples = useMemo(() => [
     { timeMs: entryTimeMs, price: trade.entryPrice },
     { timeMs: exitTimeMs, price: trade.exitPrice },
   ], [entryTimeMs, exitTimeMs, trade.entryPrice, trade.exitPrice]);
   const loadMinutes = useCallback(async (start: number, end: number, signal: AbortSignal) =>
-    (await fetchBitlangTradeCandles(symbol, '1', start, end, signal)).candles, [symbol]);
+    scaleCandlesForDisplay(
+      (await fetchBitlangTradeCandles(marketSymbol, '1', start, end, signal)).candles,
+      priceDivisor
+    ), [marketSymbol, priceDivisor]);
   const { displayedCandles, offsetTitle, offsetLabel } = useReferencePriceOffset(
-    candles, contextReady, 'bitlang', trade.instrument, 'bybit', calibrationSamples, loadMinutes
+    scaledCandles, contextReady, 'bitlang', trade.instrument, 'bybit', calibrationSamples, loadMinutes
   );
 
   const { copyingChart, exportingCard, copyChart, exportCard } = useChartExport(chartRootRef, themeMode, {
-    symbol, timeframe: TIMEFRAME_DISPLAY_MAP[timeframe], source: 'Bybit' + offsetLabel,
+    symbol: displaySymbol, timeframe: TIMEFRAME_DISPLAY_MAP[timeframe], source: 'Bybit' + aliasLabel + offsetLabel,
   }, {
-    title: `bit浪浪 ${symbol} 第 ${trade.sequence} 笔交易复盘`,
+    title: `bit浪浪 ${displaySymbol} 第 ${trade.sequence} 笔交易复盘`,
     details: [trade.direction, `开仓 ${formatChartTime(entryTimeMs, timeframe)}`, `平仓 ${formatChartTime(exitTimeMs, timeframe)}`],
     note: trade.note, tags: tagNames, sourceNote: trade.sourceNote,
   });
@@ -225,7 +241,7 @@ export const BitlangTradeChart = memo(function BitlangTradeChart({
             className={`posrev-copy-chart ${showOtherTrades ? 'active' : ''}`}
             onClick={onToggleOtherTrades}
             aria-pressed={showOtherTrades}
-            title={`${showOtherTrades ? '隐藏' : '显示'} ${symbol} 的其他 ${symbolTrades.length - 1} 笔交易（不受列表筛选影响）`}
+            title={`${showOtherTrades ? '隐藏' : '显示'} ${displaySymbol} 的其他 ${symbolTrades.length - 1} 笔交易（不受列表筛选影响）`}
           >
             {showOtherTrades ? <Eye size={14} /> : <EyeOff size={14} />}
             <span>{showOtherTrades ? '隐藏其他交易' : '显示其他交易'}</span>
@@ -235,7 +251,7 @@ export const BitlangTradeChart = memo(function BitlangTradeChart({
           <div className="posrev-venue-badge posrev-refreshing">更新中</div>
         ) : hasCandles ? (
           <div className="posrev-venue-badge" title={offsetTitle}>
-            {candleVenueLabel('bybit')}{offsetLabel}
+            {candleVenueLabel('bybit')}{aliasLabel}{offsetLabel}
           </div>
         ) : null}
         <button
@@ -255,9 +271,11 @@ export const BitlangTradeChart = memo(function BitlangTradeChart({
       </div>
     ),
     [
+      aliasLabel,
       chartLoading,
       copyChart,
       copyingChart,
+      displaySymbol,
       exportCard,
       exportingCard,
       hasCandles,
@@ -265,7 +283,6 @@ export const BitlangTradeChart = memo(function BitlangTradeChart({
       offsetTitle,
       onToggleOtherTrades,
       showOtherTrades,
-      symbol,
       symbolTrades.length,
     ]
   );
@@ -279,7 +296,7 @@ export const BitlangTradeChart = memo(function BitlangTradeChart({
         readoutOverlay={readoutOverlay}
         indicatorScope="bitlang"
         candles={displayedCandles}
-        symbol={symbol}
+        symbol={displaySymbol}
         interval={timeframe}
         pricePrecision={displayedPricePrecision}
         viewportContextKey={chartContextKey}
@@ -304,7 +321,7 @@ export const BitlangTradeChart = memo(function BitlangTradeChart({
           {chartLoading && displayedCandles.length === 0 && (
             <RefreshCw size={17} className="spin" />
           )}
-          <span>{chartError || `正在加载 ${symbol} K 线...`}</span>
+          <span>{chartError || `正在加载 ${marketSymbol} K 线...`}</span>
           {chartError && (
             <button type="button" onClick={retryLoad} disabled={retrying}>
               重试

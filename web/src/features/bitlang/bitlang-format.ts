@@ -1,8 +1,46 @@
 import { formatChartTime } from '@/chart/chart-time';
+import type { Candlestick } from '@/domain/candle';
 import type { BitlangTrade } from './bitlang-types';
+
+export interface BybitChartMarket {
+  symbol: string;
+  priceDivisor: number;
+  aliased: boolean;
+}
+
+const BYBIT_CHART_MARKET_ALIASES: Record<string, { symbol: string; priceDivisor: number }> = {
+  PEPEUSDT: { symbol: '1000PEPEUSDT', priceDivisor: 1000 },
+  FLOKIUSDT: { symbol: '1000FLOKIUSDT', priceDivisor: 1000 },
+  LUNCUSDT: { symbol: '1000LUNCUSDT', priceDivisor: 1000 },
+  SHIBUSDT: { symbol: 'SHIB1000USDT', priceDivisor: 1000 },
+  TURBOUSDT: { symbol: '1000TURBOUSDT', priceDivisor: 1000 },
+  SATSUSDT: { symbol: '10000SATSUSDT', priceDivisor: 10000 },
+  LUNAUSDT: { symbol: 'LUNA2USDT', priceDivisor: 1 },
+};
 
 export function bybitSymbol(instrument: string): string {
   return instrument.replace(/-USDT-SWAP$/i, 'USDT').replace(/-/g, '').toUpperCase();
+}
+
+export function bybitChartMarket(instrument: string): BybitChartMarket {
+  const symbol = bybitSymbol(instrument);
+  const alias = BYBIT_CHART_MARKET_ALIASES[symbol];
+  if (!alias) {
+    return { symbol, priceDivisor: 1, aliased: false };
+  }
+  return { symbol: alias.symbol, priceDivisor: alias.priceDivisor, aliased: true };
+}
+
+export function scaleCandlesForDisplay(candles: Candlestick[], priceDivisor: number): Candlestick[] {
+  if (priceDivisor === 1 || candles.length === 0) return candles;
+  return candles.map((bar) => ({
+    ...bar,
+    open: bar.open / priceDivisor,
+    high: bar.high / priceDivisor,
+    low: bar.low / priceDivisor,
+    close: bar.close / priceDivisor,
+    volume: bar.volume * priceDivisor,
+  }));
 }
 
 export function formatNumber(value: number, digits = 2): string {

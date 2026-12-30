@@ -47,7 +47,7 @@ def validate_market_scope(
     provider,
     allow_catalog=False,
 ):
-    if not isinstance(symbol, str) or not re.fullmatch(r"[A-Z0-9]{3,15}USDT", symbol):
+    if not isinstance(symbol, str) or not re.fullmatch(r"[A-Z0-9]{1,20}USDT", symbol):
         raise ValueError("合约标的格式无效，必须为 USDT 永续合约（如 SOLUSDT）")
     if interval not in VALID_INTERVALS:
         raise ValueError("不支持该 K 线周期")
@@ -610,7 +610,7 @@ def load_bitlang_trade_candles(
     *,
     load_candle_range_fn,
 ):
-    if not isinstance(symbol, str) or not re.match(r"^[A-Z0-9]{3,15}USDT$", symbol):
+    if not isinstance(symbol, str) or not re.match(r"^[A-Z0-9]{1,20}USDT$", symbol):
         raise ValueError("交割单交易对无法映射为 Bybit USDT 永续合约")
     if interval not in VALID_INTERVALS:
         raise ValueError("不支持该 K 线周期")
@@ -867,7 +867,7 @@ def add_custom_symbol(
     save_candles_fn,
 ):
     symbol = str(symbol_str or "").strip().upper()
-    if not re.match(r"^[A-Z0-9]{3,15}USDT$", symbol):
+    if not re.match(r"^[A-Z0-9]{1,20}USDT$", symbol):
         raise ValueError("合约代码格式无效，需为 USDT 永续合约")
     now_ts = int(time.time() * 1000)
     start_ts = now_ts - 86_400_000 * 2

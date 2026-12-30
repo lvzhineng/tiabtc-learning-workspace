@@ -18,36 +18,6 @@
   display: none;
 }
 
-.bitlang-sidebar-toggle-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 28px;
-  height: 28px;
-  padding: 0;
-  border: 1px solid var(--border-color);
-  border-radius: var(--radius-sm);
-  background: var(--bg-dark-700);
-  color: var(--text-muted);
-  cursor: pointer;
-  transition: color 0.15s ease, background 0.15s ease, border-color 0.15s ease;
-}
-
-.bitlang-sidebar-toggle-btn:hover {
-  color: var(--text-primary);
-  background: var(--bg-dark-600);
-  border-color: var(--border-active);
-}
-
-.bitlang-sidebar-expand-float {
-  position: absolute;
-  top: 5px;
-  left: 10px;
-  z-index: 20;
-  background: var(--surface-elevated);
-  box-shadow: var(--shadow-main);
-}
-
 .bitlang-review-shell.sidebar-collapsed .bitlang-chart-workspace > .bitlang-chart-header,
 .bitlang-review-shell.sidebar-collapsed .posdash-header {
   padding-left: 46px;
@@ -603,81 +573,7 @@
   box-shadow: 0 1px 2px rgba(15, 23, 42, 0.1), 0 0 0 1px var(--border-color);
 }
 
-/* TradingView-aligned chart chrome & toolbar inside Bitlang / Position Review */
-.bitlang-chart .tcw-root {
-  --tcw-bg: #131722;
-  --tcw-bg-surface: #131722;
-  --tcw-bg-elevated: #1e222d;
-  --tcw-bg-overlay: rgba(19, 23, 34, 0.72);
-  --tcw-border: #2a2e39;
-  --tcw-border-strong: #363a45;
-  --tcw-divider: #2a2e39;
-  --tcw-text: #d1d4dc;
-  --tcw-text-dim: #9598a1;
-  --tcw-text-muted: #787b86;
-  --tcw-accent: #2962ff;
-  --tcw-accent-fill: #2962ff;
-  --tcw-accent-hover: #3b71ff;
-  --tcw-accent-soft: rgba(41, 98, 255, 0.16);
-  --tcw-accent-glow: rgba(41, 98, 255, 0.24);
-  --tcw-accent-line: rgba(41, 98, 255, 0.6);
-  --tcw-hover-bg: #2a2e39;
-  --tcw-active-bg: rgba(41, 98, 255, 0.18);
-  --tcw-green: #089981;
-  --tcw-green-soft: rgba(8, 153, 129, 0.14);
-  --tcw-red: #f23645;
-  --tcw-red-soft: rgba(242, 54, 69, 0.14);
-  --tcw-toolbar-h: 40px;
-  --tcw-control-h: 28px;
-  --tcw-sidebar-w: 44px;
-  --tcw-control-radius: 4px;
-  --tcw-radius-sm: 4px;
-  --tcw-radius: 6px;
-  background: #131722;
-  color: #d1d4dc;
-}
-
-[data-theme='light'] .bitlang-chart .tcw-root {
-  --tcw-bg: #ffffff;
-  --tcw-bg-surface: #ffffff;
-  --tcw-bg-elevated: #ffffff;
-  --tcw-bg-overlay: rgba(255, 255, 255, 0.78);
-  --tcw-border: #e0e3eb;
-  --tcw-border-strong: #d1d4dc;
-  --tcw-divider: #e0e3eb;
-  --tcw-text: #131722;
-  --tcw-text-dim: #5d606b;
-  --tcw-text-muted: #787b86;
-  --tcw-accent: #2962ff;
-  --tcw-accent-fill: #2962ff;
-  --tcw-accent-hover: #1e53e5;
-  --tcw-accent-soft: rgba(41, 98, 255, 0.1);
-  --tcw-accent-glow: rgba(41, 98, 255, 0.18);
-  --tcw-accent-line: rgba(41, 98, 255, 0.5);
-  --tcw-hover-bg: #f0f3fa;
-  --tcw-active-bg: rgba(41, 98, 255, 0.12);
-  --tcw-green: #089981;
-  --tcw-red: #f23645;
-  background: #ffffff;
-  color: #131722;
-}
-
-.bitlang-chart .tcw-toolbar {
-  padding: 0 8px;
-  gap: 2px;
-  border-bottom: 1px solid var(--tcw-border);
-  background: var(--tcw-bg-surface);
-}
-
-.bitlang-chart .tcw-toolbar-start:empty + .tcw-toolbar-start-sep {
-  display: none;
-}
-
-.bitlang-chart .tcw-toolbar-host {
-  gap: 4px;
-  flex-shrink: 0;
-}
-
+/* TradingView-aligned toolbar overrides inside Bitlang / Position Review */
 .bitlang-chart .tcw-toolbar .tcw-toolbar-sep {
   margin: 0 4px;
   height: 18px;
@@ -793,43 +689,10 @@
   margin-top: 30px;
 }
 
-@media (hover: hover) and (pointer: fine) {
-  .bitlang-chart .tcw-ind-legend-row:not(.tcw-ind-legend-row--pane) {
-    min-height: 20px;
-    padding: 0 6px;
-    font-size: 11.5px;
-    line-height: 20px;
-  }
-
-  .bitlang-chart .tcw-ind-legend-act,
-  .bitlang-chart .tcw-ind-legend-toggle {
-    min-width: 20px;
-    min-height: 20px;
-  }
-}
-
 .bitlang-chart {
   min-height: 0;
   position: relative;
   border-bottom: 1px solid var(--border-color);
-}
-
-.bitlang-chart-status {
-  position: absolute;
-  top: 48px;
-  left: 50%;
-  z-index: 8;
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  padding: 7px 14px;
-  transform: translateX(-50%);
-  border: 1px solid var(--border-color);
-  border-radius: 999px;
-  background: var(--surface-elevated);
-  box-shadow: var(--shadow-main);
-  color: var(--text-secondary);
-  font-size: 12px;
 }
 
 .bitlang-candle-readout {
@@ -890,16 +753,6 @@
     padding: 0 5px;
     font-size: 11.5px;
   }
-}
-
-.bitlang-chart-status.error {
-  border-color: color-mix(in srgb, var(--accent-red) 50%, var(--border-color));
-  color: var(--accent-red);
-}
-
-.bitlang-chart-status.warning {
-  border-color: color-mix(in srgb, var(--accent-orange) 50%, var(--border-color));
-  color: var(--accent-orange);
 }
 
 .bitlang-review-panel {

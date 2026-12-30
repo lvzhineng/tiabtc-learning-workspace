@@ -464,7 +464,7 @@ def load_position_review_candles(
                 (preferred_venue, symbol),
             ).fetchone():
                 raise ValueError("请先同步或导入该品种的仓位")
-    elif not isinstance(symbol, str) or not re.fullmatch(r"[A-Z0-9]{3,20}USDT", symbol):
+    elif not isinstance(symbol, str) or not re.fullmatch(r"[A-Z0-9]{1,20}USDT", symbol):
         raise ValueError("仓位交易对无法映射为 USDT 永续合约")
     if interval not in VALID_INTERVALS:
         raise ValueError("不支持该 K 线周期")

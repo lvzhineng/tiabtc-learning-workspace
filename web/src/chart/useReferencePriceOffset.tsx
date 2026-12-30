@@ -6,7 +6,14 @@ const EMPTY: Candlestick[] = [];
 const MINUTE = 60_000;
 type Sample = { timeMs: number; price: number | null };
 type MinuteLoader = (start: number, end: number, signal: AbortSignal) => Promise<Candlestick[]>;
-type Estimate = { key: string; offset: number; minutes: number };
+type Estimate = { key: string; offset: number; minutes: number; precision: number };
+
+function formatSignedOffset(offset: number, precision: number): string {
+  const digits = Math.max(0, Math.min(10, Math.round(precision)));
+  const text = Math.abs(offset).toFixed(digits).replace(/\.?0+$/, '');
+  if (!text || Number(text) === 0) return '0';
+  return `${offset > 0 ? '+' : '-'}${text}`;
+}
 
 function median(values: number[]) {
   values.sort((a, b) => a - b);
@@ -30,7 +37,11 @@ export function estimateReferenceOffset(samples: Sample[], candles: Candlestick[
   }
   const differences = Array.from(byMinute.values(), median);
   const precision = pricePrecision(samples.map(sample => sample.price));
-  return { offset: differences.length ? Number(median(differences).toFixed(precision)) : 0, minutes: differences.length };
+  return {
+    offset: differences.length ? Number(median(differences).toFixed(precision)) : 0,
+    minutes: differences.length,
+    precision,
+  };
 }
 
 export function useReferencePriceOffset(
@@ -84,7 +95,7 @@ export function useReferencePriceOffset(
   }, [candles, offset, ready]);
   const offsetLabel = !enabled ? '' : !hasSamples
     ? ' · 缺少逐笔成交，显示原价' : !current ? ' · 正在校准'
-    : current.minutes ? ` · 自动校准 ${offset > 0 ? '+' : ''}${offset} 点`
+    : current.minutes ? ` · 自动校准 ${formatSignedOffset(offset, current.precision)} 点`
     : ' · 缺少同分钟报价，显示原价';
   const offsetTitle = current?.minutes
     ? `匹配 ${current.minutes} 个成交分钟。按分钟开收价和成交时间估算参考价，按分钟取价差中位数。`

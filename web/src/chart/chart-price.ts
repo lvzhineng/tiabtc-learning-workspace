@@ -1,7 +1,7 @@
 import type { Candlestick } from '@/domain/candle';
 
 export const MIN_PRICE_PRECISION = 2;
-export const MAX_PRICE_PRECISION = 8;
+export const MAX_PRICE_PRECISION = 10;
 const SIGNIFICANT_DIGITS = 4;
 const OUTLIER_RATIO = 100;
 
@@ -24,6 +24,7 @@ function magnitudeDecimalCap(typicalAbs: number): number {
   if (typicalAbs >= 100) return 2;
   if (typicalAbs >= 1) return 4;
   if (typicalAbs >= 0.01) return 6;
+  if (typicalAbs >= 0.0001) return 8;
   return MAX_PRICE_PRECISION;
 }
 

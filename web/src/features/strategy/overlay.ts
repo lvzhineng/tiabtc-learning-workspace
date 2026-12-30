@@ -13,7 +13,7 @@ type ChartTrade = StrategyTrade & { triggerBar: number };
 
 export function chartTrade(report: StrategyReport): ChartTrade | null {
   const { selected: t, candles } = report;
-  if (!t) return null;
+  if (!t || candles.length === 0) return null;
   const span = timeframeMs(report.interval);
   const first = candles[0][0];
   const bucket = (ts: number) => first + Math.floor((ts - first) / span) * span;
@@ -119,7 +119,7 @@ export function layers(report: StrategyReport, trade: StrategyTrade | null, week
       }
       ctx.stroke();
     }
-    if (trade && plan) {
+    if (trade && plan && bars.length > 0) {
       const left = scale.timeToX(Math.max(bars[0][0], trade.entry_ts)) - half;
       const right = scale.timeToX(Math.min(bars[bars.length - 1][0], trade.exit_ts)) + half;
       const be = trade.t1_ts && trade.t1_ts < bars[0][0] ? left :

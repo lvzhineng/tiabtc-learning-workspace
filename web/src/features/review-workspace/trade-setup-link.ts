@@ -115,7 +115,7 @@ export function updateTradeLink(search: string, change: TradeLinkChange) {
 
 function parsePlan(row: Record<string, unknown>, tab: 'cfd' | 'review', now: number): ParsedPlan {
   const symbol = scalar(row.symbol).toUpperCase();
-  if (tab === 'cfd' ? !isCfdSymbol(symbol) : !/^[A-Z0-9]{3,15}USDT$/.test(symbol)) {
+  if (tab === 'cfd' ? !isCfdSymbol(symbol) : !/^[A-Z0-9]{1,20}USDT$/.test(symbol)) {
     return failure(tab === 'cfd' ? '缺少有效的全球市场品种' : '缺少有效的 Bybit USDT 永续合约');
   }
   const timeframe = scalar(row.interval ?? '5').toUpperCase() as ReviewTimeframe;
